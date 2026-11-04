@@ -1,10 +1,14 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/config/app_config.dart';
+import '../core/firebase/firebase_bootstrap.dart';
+import '../core/net/connectivity.dart';
+import '../core/utils/pipeline_log.dart';
 import '../data/models/plan_preferences.dart';
 import '../data/models/recipe.dart';
 import '../data/models/scan.dart';
@@ -16,6 +20,7 @@ import '../data/services/auto_plan_service.dart';
 import '../data/services/cloud_store.dart';
 import '../data/services/food_image_service.dart';
 import '../data/services/gemini_ai_service.dart';
+import '../data/services/gemini_service.dart';
 import '../data/services/local_store.dart';
 import 'app_state_provider.dart';
 import 'cloud_providers.dart';
@@ -138,7 +143,7 @@ final userPersistenceProvider = Provider<UserPersistence>(
 /// Builds weekly plans: Gemini when a key is configured, the local ranking
 /// engine otherwise (and whenever an AI answer fails validation).
 final autoPlanServiceProvider = Provider<AutoPlanService>(
-  (ref) => AutoPlanService(),
+  (ref) => AutoPlanService(gemini: GeminiService(idToken: _geminiIdToken)),
 );
 
 /// Looks up real food photography for recipes without a baked-in image.
@@ -149,8 +154,17 @@ final foodImageServiceProvider = Provider<FoodImageService>(
 /// Uses Gemini for on-device ingredient detection when an API key was supplied
 /// via `--dart-define`; otherwise the bundled demo pipeline.
 final aiServiceProvider = Provider<AiService>(
-  (ref) => AppConfig.hasGeminiKey ? GeminiAiService() : DemoAiService(),
+  (ref) => AppConfig.hasGeminiBackend
+      ? GeminiAiService(client: GeminiService(idToken: _geminiIdToken))
+      : DemoAiService(),
 );
+
+/// Firebase ID token for proxy-authenticated Gemini calls. Null on the direct
+/// (baked-key) path or when Firebase is not configured.
+Future<String?> _geminiIdToken() async {
+  if (!FirebaseBootstrap.isReady) return null;
+  return FirebaseAuth.instance.currentUser?.getIdToken();
+}
 
 class PantryNotifier extends Notifier<List<PantryItem>> {
   @override
@@ -288,7 +302,19 @@ class ScanNotifier extends Notifier<ScanSession> {
   @override
   ScanSession build() => const ScanSession();
 
-  void freshStart() => state = const ScanSession();
+  /// Begins a brand-new scan session.
+  ///
+  /// Wipes everything derived from the previous scan — the scanned results,
+  /// the pantry (which [PantryNotifier.addFromDetected] feeds with each
+  /// "Find recipes"), the freshly-scanned celebration and the ingredient
+  /// checklists seeded from the old pantry — so the homepage only ever shows
+  /// the latest scan and its calculations are never contaminated by old data.
+  void freshStart() {
+    state = const ScanSession();
+    ref.read(recentScanProvider.notifier).clear();
+    ref.read(pantryProvider.notifier).clear();
+    ref.read(ingredientChecklistProvider.notifier).clearAll();
+  }
 
   void reset() => state = const ScanSession();
 
@@ -308,26 +334,146 @@ class ScanNotifier extends Notifier<ScanSession> {
 
   Future<void> _analyze() async {
     try {
-      final detected = await ref
+      final result = await ref
           .read(aiServiceProvider)
           .detectIngredients(state.images);
-      if (detected.isEmpty) {
+
+      // The photo itself was rejected before any model saw its pixels.
+      final rejection = result.rejection;
+      if (rejection != null) {
         state = state.copyWith(
           phase: ScanPhase.failed,
-          error: 'We could not spot any ingredients. Try more light or move a little closer.',
+          issue: rejection,
+          error: rejection.failureMessage,
+          clearLowConfidence: true,
         );
         return;
       }
-      state = state.copyWith(detected: detected, phase: ScanPhase.ready);
+
+      if (result.unavailable) {
+        state = state.copyWith(
+          phase: ScanPhase.failed,
+          issue: ScanIssue.detectionUnavailable,
+          error: ScanIssue.detectionUnavailable.failureMessage,
+          clearLowConfidence: true,
+        );
+        return;
+      }
+
+      if (result.hasQualityProblem) {
+        state = state.copyWith(
+          phase: ScanPhase.failed,
+          issue: ScanIssue.lowImageQuality,
+          error: ScanIssue.lowImageQuality.failureMessage,
+          clearLowConfidence: true,
+        );
+        return;
+      }
+
+      if (result.ingredients.isEmpty) {
+        final low = result.lowConfidence
+            .map((d) => d.name)
+            .toList(growable: false);
+        state = state.copyWith(
+          phase: ScanPhase.failed,
+          issue: ScanIssue.noFoodIngredients,
+          error: low.isEmpty
+              ? ScanIssue.noFoodIngredients.failureMessage
+              : 'We could not confirm any of the ingredients. Move closer and try again.',
+          lowConfidence: low,
+        );
+        return;
+      }
+
+      state = state.copyWith(
+        detected: result.ingredients,
+        phase: ScanPhase.ready,
+        issue: ScanIssue.none,
+        lowConfidence: result.lowConfidence
+            .map((d) => d.name)
+            .toList(growable: false),
+        clearError: true,
+      );
+      ref
+          .read(recentScanProvider.notifier)
+          .announce(result.ingredients.map((d) => d.name).toList(growable: false));
       ref
           .read(scanHistoryProvider.notifier)
-          .record(detected, imageCount: state.images.length);
-    } catch (_) {
+          .record(result.ingredients, imageCount: state.images.length);
+    } on GeminiException catch (error, stack) {
+      // The vision API failed for a known, classifiable reason. Pick the
+      // honest issue and show its message — never raw server text.
+      final issue = await _issueForGeminiFailure(error.kind, error, stack);
       state = state.copyWith(
         phase: ScanPhase.failed,
-        error: 'Reading the photo failed. Check your connection and retry.',
+        issue: issue,
+        error: issue.failureMessage,
+        clearLowConfidence: true,
+      );
+    } catch (error, stack) {
+      // Truly unexpected. Log it for diagnosis but never blame the network —
+      // the user did nothing wrong.
+      PipelineLog.failure('scan.analyze', error, stack: stack, reported: true);
+      state = state.copyWith(
+        phase: ScanPhase.failed,
+        issue: ScanIssue.none,
+        error: ScanIssue.none.failureMessage,
+        clearLowConfidence: true,
       );
     }
+  }
+
+  /// Classifies a [GeminiFailureKind] into the [ScanIssue] the cook should see.
+  /// A transport failure is only reported as "no internet" when the probe
+  /// actually finds no connection; otherwise it is the service at fault.
+  Future<ScanIssue> _issueForGeminiFailure(
+    GeminiFailureKind kind,
+    GeminiException error,
+    StackTrace? stack,
+  ) async {
+    PipelineLog.failure(
+      'scan.api',
+      error,
+      stack: stack,
+      fields: {'kind': kind.name},
+      reported: kind == GeminiFailureKind.server ||
+          kind == GeminiFailureKind.invalidResponse,
+    );
+    return switch (kind) {
+      GeminiFailureKind.notConfigured ||
+      GeminiFailureKind.auth => ScanIssue.authenticationFailed,
+      GeminiFailureKind.rateLimited => ScanIssue.rateLimited,
+      GeminiFailureKind.server => ScanIssue.apiUnavailable,
+      GeminiFailureKind.network ||
+      GeminiFailureKind.timeout => await _classifyTransportFailure(),
+      GeminiFailureKind.badRequest => ScanIssue.photoInvalid,
+      GeminiFailureKind.invalidResponse => ScanIssue.apiUnavailable,
+    };
+  }
+
+  /// Decides whether a transport failure is really an offline problem or a
+  /// service-side one. An interface check that itself fails is treated as
+  /// "online" so we never manufacture an offline message from a broken probe.
+  Future<ScanIssue> _classifyTransportFailure() async {
+    try {
+      final online = await const ConnectivityProbe().isOnline;
+      return online
+          ? ScanIssue.apiUnavailable
+          : ScanIssue.networkUnavailable;
+    } catch (_) {
+      return ScanIssue.apiUnavailable;
+    }
+  }
+
+  /// Ends the current scan because a real camera/photograph could not be
+  /// produced or read — facts, not a network guess.
+  void failScan(ScanIssue issue) {
+    state = state.copyWith(
+      phase: ScanPhase.failed,
+      issue: issue,
+      error: issue.failureMessage,
+      clearLowConfidence: true,
+    );
   }
 
   void addManual(String name) {
@@ -363,6 +509,101 @@ class ScanNotifier extends Notifier<ScanSession> {
 final scanProvider = NotifierProvider<ScanNotifier, ScanSession>(
   ScanNotifier.new,
 );
+
+/// The outcome of the most recent successful scan, kept for the current
+/// session only.
+///
+/// The home screen uses it to celebrate the detected ingredients and then
+/// fade them away, so a scan never lingers on the home page forever.
+/// [dismissed] flips once the chips have finished fading or the shopper has
+/// moved on to the recipe suggestions.
+class RecentScan {
+  const RecentScan({required this.names, this.dismissed = false});
+
+  final List<String> names;
+
+  /// `true` once the chips are no longer welcome on the home screen.
+  final bool dismissed;
+
+  RecentScan copyWith({bool? dismissed}) =>
+      RecentScan(names: names, dismissed: dismissed ?? this.dismissed);
+}
+
+class RecentScanNotifier extends Notifier<RecentScan?> {
+  @override
+  RecentScan? build() => null;
+
+  /// A fresh detection replaces any previous celebration.
+  void announce(List<String> names) {
+    if (names.isEmpty) return;
+    state = RecentScan(names: names);
+  }
+
+  /// Removes the chips from the home screen without forgetting the scan.
+  void dismiss() {
+    final current = state;
+    if (current == null || current.dismissed) return;
+    state = current.copyWith(dismissed: true);
+  }
+
+  /// Forgets the scan entirely (start of a brand new one).
+  void clear() => state = null;
+}
+
+final recentScanProvider = NotifierProvider<RecentScanNotifier, RecentScan?>(
+  RecentScanNotifier.new,
+);
+
+/// Per-recipe ingredient tick lists: what the shopper has confirmed they own
+/// after buying. Seeded from the pantry the first time a recipe is opened and
+/// then driven purely by the user, in the recipe screen as well as in cooking
+/// mode.
+class IngredientChecklistNotifier extends Notifier<Map<String, Set<String>>> {
+  @override
+  Map<String, Set<String>> build() => const {};
+
+  Set<String> checkedFor(String recipeId) =>
+      state[recipeId] ?? const <String>{};
+
+  /// Fills the list once, the first time the recipe is opened, so whatever is
+  /// already in the pantry starts ticked.
+  void seed(String recipeId, Iterable<String> available) {
+    if (state.containsKey(recipeId)) return;
+    state = {...state, recipeId: available.toSet()};
+  }
+
+  void toggle(String recipeId, String ingredient) {
+    final ticks = {...checkedFor(recipeId)};
+    if (!ticks.remove(ingredient)) ticks.add(ingredient);
+    state = {...state, recipeId: ticks};
+  }
+
+  void clear(String recipeId) {
+    if (!state.containsKey(recipeId)) return;
+    state = {...state}..remove(recipeId);
+  }
+
+  /// Forgets every tick list at once. Called when a brand new scan begins,
+  /// because the lists were seeded from the previous scan's pantry and would
+  /// otherwise report stale "missing" calculations for the new one.
+  void clearAll() => state = const {};
+}
+
+final ingredientChecklistProvider =
+    NotifierProvider<IngredientChecklistNotifier, Map<String, Set<String>>>(
+      IngredientChecklistNotifier.new,
+    );
+
+/// The ingredients a chef can already cook with: whatever is ticked on the
+/// checklist (pantry contents start ticked via [IngredientChecklistNotifier.seed])
+/// plus anything else confirmed in the pantry. Readiness validation derives
+/// "missing = recipe - available" from this single source of truth, so a ticked
+/// ingredient is never reported as missing.
+Set<String> availableIngredients(
+  Set<String> checked,
+  Set<String> pantryNames,
+) =>
+    <String>{...checked, ...pantryNames};
 
 /// Finished scans (the ingredients we spotted) kept as a per-user history.
 class ScanHistoryNotifier extends Notifier<List<ScanRecord>> {

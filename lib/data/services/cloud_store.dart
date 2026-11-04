@@ -92,6 +92,21 @@ class CloudStore {
     );
   }
 
+  /// Removes every record the account owns: the per-user meta documents
+  /// (favourites, collections, planner, shopping, pantry, scan history,
+  /// generated recipes) and the profile document itself.
+  Future<void> deleteUserData(String uid) async {
+    if (!FirebaseBootstrap.isReady) return;
+    await _write(() async {
+      final ref = _users(uid);
+      final metaDocs = await ref.collection('meta').get();
+      for (final doc in metaDocs.docs) {
+        await ref.collection('meta').doc(doc.id).delete();
+      }
+      await ref.delete();
+    });
+  }
+
   // ----------------------------------------------------------------- reads
 
   Future<UserProfile?> loadProfile() async {

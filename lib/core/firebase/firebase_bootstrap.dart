@@ -16,18 +16,25 @@ class FirebaseBootstrap {
   static bool get isReady => _ready;
 
   static Future<void> init() async {
-    if (!AppConfig.hasFirebase) return;
     try {
-      await Firebase.initializeApp(
-        options: const FirebaseOptions(
-          apiKey: AppConfig.firebaseApiKey,
-          appId: AppConfig.firebaseAppId,
-          messagingSenderId: AppConfig.firebaseMessagingSenderId,
-          projectId: AppConfig.firebaseProjectId,
-          storageBucket: AppConfig.firebaseStorageBucket,
-          authDomain: AppConfig.firebaseAuthDomain,
-        ),
-      );
+      if (AppConfig.hasFirebase) {
+        // Explicit options supplied at build time via `--dart-define`.
+        await Firebase.initializeApp(
+          options: const FirebaseOptions(
+            apiKey: AppConfig.firebaseApiKey,
+            appId: AppConfig.firebaseAppId,
+            messagingSenderId: AppConfig.firebaseMessagingSenderId,
+            projectId: AppConfig.firebaseProjectId,
+            storageBucket: AppConfig.firebaseStorageBucket,
+            authDomain: AppConfig.firebaseAuthDomain,
+          ),
+        );
+      } else {
+        // Fall back to the native config generated from google-services.json
+        // by the com.google.gms.google-services Gradle plugin. Throws when the
+        // app was built without it, which keeps the offline/demo mode intact.
+        await Firebase.initializeApp();
+      }
       _ready = true;
     } catch (error) {
       _ready = false;

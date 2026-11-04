@@ -57,10 +57,33 @@ from TheMealDB and are credited to TheMealDB. Photos are disk-cached via
 - `firestore.rules` (repo root) documents the production backend rules: owner-scoped
   reads/writes, validated payloads, append-only audit logs, and a deny-by-default
   catch-all. Deploy with `firebase deploy --only firestore:rules`.
-- Cloud sync currently reports "Demo data". To go live: create a Firebase project,
-  enable Authentication (email, Google, Apple), set up Cloud Firestore, and swap the
-  `DemoAuthRepository`/`DemoAiService` implementations for real ones. Biometric unlock
-  additionally requires the `local_auth` plugin.
+- Real backends light up automatically when the app is built with Firebase values via
+  `--dart-define` (see `lib/core/config/app_config.dart`): Firebase Authentication
+  (email/password, Google, anonymous guests) replaces the demo repository, and per-user
+  documents mirror to Firestore under `users/{uid}`. Google sign-in additionally needs the
+  OAuth web client id (`GOOGLE_WEB_CLIENT_ID`). Built without these values, the app runs
+  fully offline on local demo data — the release APK builds without any secrets.
+
+## Build with backends
+
+The Gemini API key is **never** shipped in the app. Ingredient detection goes
+through a backend proxy (see `workers/gemini-proxy/`) that holds the key as a
+server-side secret, so release builds only carry the proxy URL:
+
+```sh
+flutter build apk --release \
+  --dart-define=APP_ENV=production \
+  --dart-define=GEMINI_PROXY_URL=https://<region>-<project>.cloudfunctions.net/geminiProxy \
+  --dart-define=FIREBASE_API_KEY=... \
+  --dart-define=FIREBASE_PROJECT_ID=... \
+  --dart-define=FIREBASE_APP_ID=... \
+  --dart-define=FIREBASE_MESSAGING_SENDER_ID=... \
+  --dart-define=FIREBASE_STORAGE_BUCKET=... \
+  --dart-define=FIREBASE_AUTH_DOMAIN=...
+```
+
+`GOOGLE_WEB_CLIENT_ID` is optional — the `google-services` Gradle plugin's
+`default_web_client_id` resource supplies it on Android.
 
 ## Verify
 

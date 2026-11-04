@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kReleaseMode;
+
 /// Compile-time configuration.
 ///
 /// Every value is injected with `--dart-define` at build time, so no secret is
@@ -6,7 +8,7 @@
 /// ```
 /// flutter build apk --release \
 ///   --dart-define=APP_ENV=production \
-///   --dart-define=GEMINI_API_KEY=... \
+///   --dart-define=GEMINI_PROXY_URL=https://pocketchef-gemini-proxy.<sub>.workers.dev \
 ///   --dart-define=FIREBASE_API_KEY=... \
 ///   --dart-define=FIREBASE_PROJECT_ID=...
 /// ```
@@ -17,6 +19,11 @@ class AppConfig {
       String.fromEnvironment('APP_ENV', defaultValue: 'production');
 
   static const String geminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
+
+  /// Optional backend proxy. When set, Gemini is called through this URL and
+  /// the API key lives only on the server — never in the app binary.
+  static const String geminiProxyUrl =
+      String.fromEnvironment('GEMINI_PROXY_URL');
 
   static const String firebaseApiKey =
       String.fromEnvironment('FIREBASE_API_KEY');
@@ -43,7 +50,15 @@ class AppConfig {
 
   static bool get isProduction => environment == 'production';
 
-  static bool get hasGeminiKey => geminiApiKey.isNotEmpty;
+  /// Direct-key access is allowed only outside release builds, so a shipped
+  /// binary can never carry a Gemini key. Release builds must use the proxy.
+  static bool get hasGeminiKey => !kReleaseMode && geminiApiKey.isNotEmpty;
+
+  static bool get hasGeminiProxy => geminiProxyUrl.isNotEmpty;
+
+  /// Detection can reach Gemini directly (a baked key) or through the proxy
+  /// (no key in the app). Either one means the live pipeline is available.
+  static bool get hasGeminiBackend => hasGeminiKey || hasGeminiProxy;
 
   static bool get hasFirebase =>
       firebaseApiKey.isNotEmpty &&

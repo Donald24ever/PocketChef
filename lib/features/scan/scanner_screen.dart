@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../core/theme/theme_extensions.dart';
 import '../../core/utils/haptics.dart';
+import '../../core/utils/pipeline_log.dart';
 import '../../core/widgets/artwork.dart';
 import '../../core/widgets/buttons.dart';
 import '../../data/models/scan.dart';
@@ -28,6 +29,10 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
   bool _initializing = true;
   bool _hasCamera = false;
   bool _busy = false;
+
+  /// Number of ingredients the last scan found, held for a short confirmation
+  /// beat before opening the results. Null while no scan has just succeeded.
+  int? _found;
 
   @override
   void initState() {
@@ -87,33 +92,65 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     if (_busy) return;
     _busy = true;
     Haptics.medium();
+    setState(() => _found = null);
     try {
-      Uint8List? bytes;
+      final Uint8List bytes;
       try {
         final controller = _camera;
-        if (controller != null && controller.value.isInitialized) {
-          final file = await controller.takePicture();
-          bytes = await file.readAsBytes();
+        if (controller == null || !controller.value.isInitialized) {
+          throw StateError('Camera is not ready.');
         }
-      } catch (_) {
-        bytes = null;
+        final file = await controller.takePicture();
+        PipelineLog.step(
+          'camera.capture',
+          'photo saved',
+          {'path': file.path},
+        );
+        bytes = await file.readAsBytes();
+        if (bytes.isEmpty) {
+          throw StateError('Captured photo is empty.');
+        }
+        PipelineLog.step('camera.read', 'bytes ready', {
+          'bytes': bytes.length,
+          'path': file.path,
+        });
+      } catch (error, stack) {
+        // A real camera failure must end as a camera problem, never as a
+        // fabricated demo scan or a blamed network.
+        PipelineLog.failure('camera.capture', error, stack: stack, reported: true);
+        ref.read(scanProvider.notifier).failScan(ScanIssue.cameraUnavailable);
+        return;
       }
+
       final image = ScanImage(
         bytes: bytes,
         seed: DateTime.now().millisecondsSinceEpoch % 10007,
         label: 'Camera',
       );
       await ref.read(scanProvider.notifier).addAndAnalyze(image);
-      if (!mounted) return;
-      if (ref.read(scanProvider).phase == ScanPhase.ready) {
-        if (widget.keepPrevious) {
-          if (context.canPop()) context.pop();
-        } else {
-          context.pushReplacement('/scan/review');
-        }
-      }
+      await _openResults();
     } finally {
       _busy = false;
+    }
+  }
+
+  /// After a detection pass, hold a brief "found" confirmation when ingredients
+  /// were detected, then move on. Only a successful detection ever shows the
+  /// confirmation — a scan that found nothing goes straight to its recovery
+  /// copy, and an in-flight scan keeps showing the progress messages.
+  Future<void> _openResults() async {
+    if (!mounted) return;
+    final session = ref.read(scanProvider);
+    if (session.phase != ScanPhase.ready) return;
+    if (session.detected.isNotEmpty) {
+      setState(() => _found = session.detected.length);
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      if (!mounted) return;
+    }
+    if (widget.keepPrevious) {
+      if (context.canPop()) context.pop();
+    } else {
+      context.pushReplacement('/scan/review');
     }
   }
 
@@ -121,12 +158,26 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     if (_busy) return;
     _busy = true;
     Haptics.light();
+    setState(() => _found = null);
     try {
       final picked = await ImagePicker().pickMultiImage();
       if (picked.isEmpty) return;
       final notifier = ref.read(scanProvider.notifier);
       for (var i = 0; i < picked.length; i++) {
         final bytes = await picked[i].readAsBytes();
+        if (bytes.isEmpty) {
+          PipelineLog.failure(
+            'library.read',
+            'picked photo is empty',
+            fields: {'path': picked[i].path},
+          );
+          notifier.failScan(ScanIssue.photoInvalid);
+          return;
+        }
+        PipelineLog.step('camera.read', 'library bytes ready', {
+          'bytes': bytes.length,
+          'path': picked[i].path,
+        });
         await notifier.addAndAnalyze(
           ScanImage(
             bytes: bytes,
@@ -135,13 +186,7 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
           ),
         );
       }
-      if (mounted && ref.read(scanProvider).phase == ScanPhase.ready) {
-        if (widget.keepPrevious) {
-          if (context.canPop()) context.pop();
-        } else {
-          context.pushReplacement('/scan/review');
-        }
-      }
+      await _openResults();
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -157,18 +202,12 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     if (_busy) return;
     _busy = true;
     Haptics.medium();
+    setState(() => _found = null);
     try {
       await ref
           .read(scanProvider.notifier)
           .addAndAnalyze(const ScanImage(seed: 42, label: 'Demo'));
-      if (!mounted) return;
-      if (ref.read(scanProvider).phase == ScanPhase.ready) {
-        if (widget.keepPrevious) {
-          if (context.canPop()) context.pop();
-        } else {
-          context.pushReplacement('/scan/review');
-        }
-      }
+      await _openResults();
     } finally {
       _busy = false;
     }
@@ -265,14 +304,39 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
               ],
             ),
           ),
-          if (session.phase == ScanPhase.analyzing) const _AnalyzingOverlay(),
+          if (_found != null)
+            _FoundOverlay(count: _found!)
+          else if (session.phase == ScanPhase.analyzing)
+            const _AnalyzingOverlay(),
           if (session.phase == ScanPhase.failed)
-            _FailedOverlay(
+            _ScanProblemOverlay(
+              icon: _recoveryFor(session.issue).icon,
+              title: _recoveryFor(session.issue).title,
               message: session.error ?? 'Something went wrong.',
-              onRetry: () {
+              hints: _recoveryFor(session.issue).hints,
+              onPrimary: () {
                 Haptics.light();
-                ref.read(scanProvider.notifier).analyzeExistingImages();
+                switch (session.issue) {
+                  // Retry against the same captured photo(s).
+                  case ScanIssue.none:
+                  case ScanIssue.networkUnavailable:
+                  case ScanIssue.apiUnavailable:
+                  case ScanIssue.rateLimited:
+                    ref.read(scanProvider.notifier).analyzeExistingImages();
+                  // Ask for a fresh photo; the old one is unusable.
+                  case ScanIssue.cameraUnavailable:
+                  case ScanIssue.photoInvalid:
+                  case ScanIssue.photoTooLarge:
+                  case ScanIssue.lowImageQuality:
+                  case ScanIssue.noFoodIngredients:
+                    ref.read(scanProvider.notifier).freshStart();
+                  // Not much we can retry — take another path.
+                  case ScanIssue.authenticationFailed:
+                  case ScanIssue.detectionUnavailable:
+                    context.pushReplacement('/scan/review');
+                }
               },
+              primaryLabel: _recoveryFor(session.issue).primaryLabel,
               onClose: () {
                 Haptics.light();
                 if (context.canPop()) context.pop();
@@ -282,6 +346,110 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
       ),
     );
   }
+
+  /// The recovery copy for each failure, keyed by the real cause. Titles and
+  /// labels sit next to the issue so the overlay reads how the scanner ended.
+  _ScanRecovery _recoveryFor(ScanIssue issue) => switch (issue) {
+    ScanIssue.none => const _ScanRecovery(
+      icon: Icons.error_outline_rounded,
+      title: 'We hit a snag',
+      hints: [],
+      primaryLabel: 'Try again',
+    ),
+    ScanIssue.cameraUnavailable => const _ScanRecovery(
+      icon: Icons.photo_camera_back_outlined,
+      title: 'The camera could not take the photo',
+      hints: [
+        'Close other apps using the camera',
+        'Retake the photo',
+      ],
+      primaryLabel: 'Scan again',
+    ),
+    ScanIssue.photoInvalid => const _ScanRecovery(
+      icon: Icons.broken_image_outlined,
+      title: 'This photo could not be processed',
+      hints: [
+        'Try taking another photo',
+        'Make sure the photo is not corrupted',
+      ],
+      primaryLabel: 'Scan again',
+    ),
+    ScanIssue.photoTooLarge => const _ScanRecovery(
+      icon: Icons.image_not_supported_outlined,
+      title: 'Photo is too large to process',
+      hints: [
+        'Take a closer photo',
+        'Pick a smaller picture',
+      ],
+      primaryLabel: 'Scan again',
+    ),
+    ScanIssue.lowImageQuality => const _ScanRecovery(
+      icon: Icons.blur_on_rounded,
+      title: 'Image quality is too low',
+      hints: [
+        'Hold steady and avoid blur',
+        'Add more light',
+        'Avoid glare and washed-out shots',
+        'Fill the frame with the ingredients',
+      ],
+      primaryLabel: 'Scan again',
+    ),
+    ScanIssue.noFoodIngredients => const _ScanRecovery(
+      icon: Icons.search_off_rounded,
+      title: 'No cooking ingredients detected',
+      hints: [
+        'Point at your fridge, cupboard or worktop',
+        'Move closer to the ingredients',
+        'Make sure the ingredients are clearly visible',
+      ],
+      primaryLabel: 'Scan again',
+    ),
+    ScanIssue.networkUnavailable => const _ScanRecovery(
+      icon: Icons.wifi_off_rounded,
+      title: 'No internet connection detected',
+      hints: [
+        'Check Wi-Fi or mobile data',
+        'Retry the scan when you are back online',
+      ],
+      primaryLabel: 'Retry Scan',
+    ),
+    ScanIssue.apiUnavailable => const _ScanRecovery(
+      icon: Icons.cloud_off_rounded,
+      title: 'Ingredient detection is temporarily unavailable',
+      hints: [
+        'The service may be briefly down',
+        'Try again in a moment',
+      ],
+      primaryLabel: 'Retry Scan',
+    ),
+    ScanIssue.rateLimited => const _ScanRecovery(
+      icon: Icons.schedule_rounded,
+      title: 'Ingredient detection is busy right now',
+      hints: [
+        'Too many scans at once',
+        'Try again in a moment',
+      ],
+      primaryLabel: 'Retry Scan',
+    ),
+    ScanIssue.authenticationFailed => const _ScanRecovery(
+      icon: Icons.key_off_outlined,
+      title: 'Ingredient detection is not set up',
+      hints: [
+        'The scanner cannot connect to its service',
+        'Add ingredients by hand instead',
+      ],
+      primaryLabel: 'Add ingredients manually',
+    ),
+    ScanIssue.detectionUnavailable => const _ScanRecovery(
+      icon: Icons.no_photography_outlined,
+      title: 'Live scanning is not available',
+      hints: [
+        'Run a demo scan to preview the flow',
+        'Or add ingredients by hand',
+      ],
+      primaryLabel: 'Add ingredients manually',
+    ),
+  };
 
   void _showTips(BuildContext context) {
     Haptics.light();
@@ -617,18 +785,20 @@ class _AnalyzingOverlayState extends State<_AnalyzingOverlay>
   Timer? _timer;
 
   static const _messages = [
-    'Reading your photo…',
-    'Spotting ingredients…',
-    'Naming what we found…',
+    'Scanning photo…',
+    'Analyzing ingredients…',
+    'Detecting food items…',
+    'Checking confidence…',
   ];
 
   @override
   void initState() {
     super.initState();
     _timer = Timer.periodic(const Duration(milliseconds: 750), (_) {
-      if (mounted) {
-        setState(() => _statusIndex = (_statusIndex + 1) % _messages.length);
-      }
+      if (!mounted) return;
+      setState(() {
+        _statusIndex = (_statusIndex + 1) % _messages.length;
+      });
     });
   }
 
@@ -722,16 +892,92 @@ class _AnalyzingOverlayState extends State<_AnalyzingOverlay>
   }
 }
 
-class _FailedOverlay extends StatelessWidget {
-  const _FailedOverlay({
-    required this.message,
-    required this.onRetry,
-    required this.onClose,
+/// A short confirmation shown only once detection actually returned
+/// ingredients, so "Ingredients found." is never claimed by a scan that is
+/// still running or that found nothing.
+class _FoundOverlay extends StatelessWidget {
+  const _FoundOverlay({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    final label = count == 1 ? '1 ingredient' : '$count ingredients';
+    return Container(
+      color: const Color(0xFF141210).withValues(alpha: 0.94),
+      child: SafeArea(
+        child: Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: 84,
+                height: 84,
+                decoration: BoxDecoration(
+                  color: c.olive.withValues(alpha: 0.18),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.check_rounded, size: 42, color: c.olive),
+              ),
+              const SizedBox(height: 24),
+              Text(
+                'Ingredients found.',
+                style: context.ui(
+                  18,
+                  weight: FontWeight.w700,
+                  color: const Color(0xFFFFFBF4),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '$label detected — opening your results…',
+                style: context.ui(
+                  13.5,
+                  color: const Color(0xFFFFFBF4).withValues(alpha: 0.7),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Copy for the scan recovery overlay, keyed by the real failure cause.
+class _ScanRecovery {
+  const _ScanRecovery({
+    required this.icon,
+    required this.title,
+    required this.hints,
+    required this.primaryLabel,
   });
 
+  final IconData icon;
+  final String title;
+  final List<String> hints;
+  final String primaryLabel;
+}
+
+class _ScanProblemOverlay extends StatelessWidget {
+  const _ScanProblemOverlay({
+    required this.icon,
+    required this.title,
+    required this.message,
+    required this.primaryLabel,
+    required this.onPrimary,
+    required this.onClose,
+    this.hints = const [],
+  });
+
+  final IconData icon;
+  final String title;
   final String message;
-  final VoidCallback onRetry;
+  final String primaryLabel;
+  final VoidCallback onPrimary;
   final VoidCallback onClose;
+  final List<String> hints;
 
   @override
   Widget build(BuildContext context) {
@@ -739,11 +985,14 @@ class _FailedOverlay extends StatelessWidget {
     return Container(
       color: const Color(0xFF141210).withValues(alpha: 0.96),
       child: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 340),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: 360,
+              minHeight: MediaQuery.sizeOf(context).height - 48,
+            ),
+            child: Center(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -754,15 +1003,11 @@ class _FailedOverlay extends StatelessWidget {
                       color: c.error.withValues(alpha: 0.16),
                       shape: BoxShape.circle,
                     ),
-                    child: Icon(
-                      Icons.error_outline_rounded,
-                      size: 32,
-                      color: c.error,
-                    ),
+                    child: Icon(icon, size: 32, color: c.error),
                   ),
                   const SizedBox(height: 20),
                   Text(
-                    'We hit a snag',
+                    title,
                     textAlign: TextAlign.center,
                     style: context.serif(23, color: const Color(0xFFFFFBF4)),
                   ),
@@ -776,8 +1021,37 @@ class _FailedOverlay extends StatelessWidget {
                       height: 1.5,
                     ),
                   ),
-                  const SizedBox(height: 26),
-                  PrimaryButton(label: 'Try again', onTap: onRetry),
+                  if (hints.isNotEmpty) ...[
+                    const SizedBox(height: 18),
+                    for (final hint in hints)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.check_circle_outline_rounded,
+                              size: 16,
+                              color: c.primary,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                hint,
+                                style: context.ui(
+                                  13.5,
+                                  color: const Color(
+                                    0xFFFFFBF4,
+                                  ).withValues(alpha: 0.82),
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 22),
+                  PrimaryButton(label: primaryLabel, onTap: onPrimary),
                   const SizedBox(height: 6),
                   TextButton(
                     onPressed: onClose,

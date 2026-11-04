@@ -1,6 +1,7 @@
 import '../models/recipe.dart';
 import '../seed/global_recipe_catalog.dart';
 import '../seed/nigerian_recipe_catalog.dart';
+import '../seed/quick_recipe_catalog.dart';
 import '../seed/recipe_catalog.dart';
 import '../seed/western_recipe_catalog.dart';
 
@@ -19,6 +20,7 @@ const List<Recipe> kCatalog = [
   ...kNigerianRecipeCatalog,
   ...kWesternRecipeCatalog,
   ...kGlobalRecipeCatalog,
+  ...kQuickRecipeCatalog,
 ];
 
 class CatalogRecipeRepository implements RecipeRepository {

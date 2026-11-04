@@ -54,8 +54,9 @@ void main() {
     await tester.tap(find.text('Run a demo scan'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 2400));
+    await tester.pump(const Duration(milliseconds: 900));
     await tester.pump(const Duration(milliseconds: 500));
 
-    expect(find.text('Your ingredients'), findsOneWidget);
+    expect(find.text('We found these ingredients'), findsOneWidget);
   });
 }

@@ -6,11 +6,22 @@ import 'package:http/http.dart' as http;
 /// image (the AI-generated ones).
 ///
 /// Sources are tried in order and every network call is best-effort: a
-/// failure just leaves the recipe on its generated artwork.
+/// failure just leaves the recipe on its generated artwork. When the app is
+/// built with `--dart-define=SPOONACULAR_API_KEY=<key>` Spoonacular (the
+/// highest-quality source) is tried first, otherwise TheMealDB and Wikimedia
+/// Commons cover the catalog for free.
 class FoodImageService {
   FoodImageService({http.Client? client}) : _client = client ?? http.Client();
 
   final http.Client _client;
+
+  /// Optional Spoonacular key supplied at build time via
+  /// `--dart-define=SPOONACULAR_API_KEY`. Empty means "use the free sources".
+  static const String _spoonacularKey = String.fromEnvironment(
+    'SPOONACULAR_API_KEY',
+  );
+
+  bool get _spoonacularEnabled => _spoonacularKey.isNotEmpty;
 
   /// TheMealDB's public demo endpoint — free, no key required.
   static const String _mealDbHost = 'https://www.themealdb.com/api/json/v1/1';
@@ -64,7 +75,9 @@ class FoodImageService {
 
     String? url;
     for (final query in _queries(key)) {
-      url = await _searchMealDb(query) ?? await _searchCommons(query);
+      url = await _searchSpoonacular(query) ??
+          await _searchMealDb(query) ??
+          await _searchCommons(query);
       if (url != null) break;
     }
     _cache[key] = url;
@@ -96,6 +109,39 @@ class FoodImageService {
       add(significant.first);
     }
     return candidates;
+  }
+
+  /// Spoonacular API — tried first when a `SPOONACULAR_API_KEY` was compiled
+  /// in. Restricts the search to its very first result so the call stays
+  /// cheap, and trusts the hosted thumbnail it returns.
+  Future<String?> _searchSpoonacular(String query) async {
+    if (query.isEmpty || !_spoonacularEnabled) return null;
+    try {
+      final uri = Uri.parse(
+        'https://api.spoonacular.com/recipes/complexSearch',
+      ).replace(queryParameters: {
+        'apiKey': _spoonacularKey,
+        'query': query,
+        'number': '1',
+        'instructionsRequired': 'false',
+        'addRecipeInformation': 'false',
+      });
+      final response = await _client
+          .get(uri, headers: {'User-Agent': _userAgent})
+          .timeout(const Duration(seconds: 6));
+      if (response.statusCode != 200) return null;
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) return null;
+      final results = decoded['results'];
+      if (results is! List || results.isEmpty) return null;
+      final first = results.first;
+      if (first is! Map<String, dynamic>) return null;
+      final image = first['image'];
+      if (image is String && image.startsWith('http')) return image;
+    } catch (_) {
+      // Offline or rate-limited: fall through.
+    }
+    return null;
   }
 
   Future<String?> _searchMealDb(String query) async {

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -10,6 +11,8 @@ import '../../core/utils/haptics.dart';
 import '../../core/widgets/recipe_image.dart';
 import '../../core/widgets/buttons.dart';
 import '../../core/widgets/misc.dart';
+import '../../data/models/recipe.dart';
+import '../../features/recipes/widgets/checkable_ingredient_tile.dart';
 import '../../state/domain_providers.dart';
 
 class CookingScreen extends ConsumerStatefulWidget {
@@ -30,7 +33,20 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _checkIn());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final recipe = ref.read(recipeRepositoryProvider).byId(widget.recipeId);
+      if (recipe != null) {
+        final pantry = ref
+            .read(pantryProvider)
+            .map((e) => e.name.toLowerCase())
+            .toSet();
+        ref
+            .read(ingredientChecklistProvider.notifier)
+            .seed(recipe.id, pantry);
+      }
+      _checkIn();
+    });
   }
 
   @override
@@ -48,7 +64,11 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
         .read(pantryProvider)
         .map((e) => e.name.toLowerCase())
         .toSet();
-    final missing = recipe.missingFrom(pantryNames);
+    final checked =
+        ref.read(ingredientChecklistProvider)[recipe.id] ?? const <String>{};
+    final missing = recipe.missingFrom(
+      availableIngredients(checked, pantryNames),
+    );
     if (missing.isNotEmpty) {
       ref
           .read(shoppingProvider.notifier)
@@ -149,7 +169,14 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
               return names;
             }),
           );
-          final missing = recipe.missingFrom(pantryNames);
+          final checked = ref.watch(
+            ingredientChecklistProvider.select(
+              (s) => s[widget.recipeId] ?? const <String>{},
+            ),
+          );
+          final missing = recipe.missingFrom(
+            availableIngredients(checked, pantryNames),
+          );
           if (recipe.steps.isEmpty) {
             return Scaffold(
               backgroundColor: c.background,
@@ -436,46 +463,7 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
                               ),
                             ],
                             const SizedBox(height: 16),
-                            SectionHeader(
-                              title: 'Gather first',
-                              subtitle:
-                                  '${recipe.ingredients.length} ingredients scaled for your servings',
-                              padding: const EdgeInsets.fromLTRB(0, 8, 0, 4),
-                            ),
-                            for (final ingredient in recipe.ingredients)
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 6,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      pantryNames.contains(
-                                            ingredient.name.toLowerCase(),
-                                          )
-                                          ? Icons.check_circle_rounded
-                                          : Icons.circle_outlined,
-                                      size: 20,
-                                      color:
-                                          pantryNames.contains(
-                                            ingredient.name.toLowerCase(),
-                                          )
-                                          ? c.olive
-                                          : c.inkTertiary,
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        ingredient.scaledLabel(
-                                          recipe.servings,
-                                          recipe.servings,
-                                        ),
-                                        style: context.ui(15.5),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                            _GatherList(recipe: recipe),
                             const SizedBox(height: 24),
                           ],
                         ),
@@ -493,14 +481,14 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
                               _stopTimer();
                               setState(() => _step--);
                             },
-                            tooltip: 'Previous step',
+                            tooltip: 'Previous Step',
                           ),
                         const SizedBox(width: 14),
                         Expanded(
                           child: PrimaryButton(
                             label: _step == recipe.steps.length - 1
                                 ? 'Finish'
-                                : 'Next step',
+                                : 'Next Step',
                             icon: _step == recipe.steps.length - 1
                                 ? Icons.check_rounded
                                 : Icons.arrow_forward_rounded,
@@ -536,5 +524,219 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
       }
     });
     setState(() {});
+  }
+}
+
+/// The tick-the-ingredients-you-have checklist for cooking mode. Seeded from
+/// the pantry so what you already own starts checked, and only the ingredients
+/// still missing are shown — ticking one fades/slides/collapses it out of the
+/// list. The moment every last ingredient is gathered the panel becomes a
+/// "Ready to Cook!" celebration.
+class _GatherList extends ConsumerStatefulWidget {
+  const _GatherList({required this.recipe});
+
+  final Recipe recipe;
+
+  @override
+  ConsumerState<_GatherList> createState() => _GatherListState();
+}
+
+class _GatherListState extends ConsumerState<_GatherList> {
+  static const Duration _leaveDuration = Duration(milliseconds: 300);
+
+  /// Ingredient names (lower-cased) that are animating out of the list.
+  final Set<String> _leaving = <String>{};
+
+  Recipe get recipe => widget.recipe;
+
+  void _toggle(String name) {
+    final checked =
+        ref.read(ingredientChecklistProvider)[recipe.id] ?? const <String>{};
+    final wasChecked = checked.contains(name);
+    if (!wasChecked) {
+      setState(() => _leaving.add(name));
+      Future<void>.delayed(_leaveDuration, () {
+        if (!mounted) return;
+        setState(() => _leaving.remove(name));
+      });
+    } else {
+      setState(() => _leaving.remove(name));
+    }
+    ref.read(ingredientChecklistProvider.notifier).toggle(recipe.id, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final checked = ref.watch(
+      ingredientChecklistProvider.select((s) => s[recipe.id] ?? const {}),
+    );
+    final total = recipe.ingredients.length;
+    final counted = recipe.ingredients
+        .where((i) => checked.contains(i.name.toLowerCase()))
+        .length;
+    // Only the ingredients that are still missing stay in the list; whatever
+    // got ticked is held on briefly to play its exit animation.
+    final shown = recipe.ingredients
+        .where((i) {
+          final name = i.name.toLowerCase();
+          return !checked.contains(name) || _leaving.contains(name);
+        })
+        .toList(growable: false);
+    final allGone = total > 0 && shown.isEmpty && _leaving.isEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 300),
+          switchInCurve: Curves.easeOut,
+          switchOutCurve: Curves.easeIn,
+          transitionBuilder: (child, animation) => FadeTransition(
+            opacity: animation,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.97, end: 1).animate(animation),
+              child: child,
+            ),
+          ),
+          child: allGone
+              ? const _ReadyBanner(key: ValueKey('ready'))
+              : SectionHeader(
+                  key: const ValueKey('gather'),
+                  title: 'Gather first',
+                  subtitle: counted == total
+                      ? 'Almost there — tick what is left'
+                      : 'Tap each ingredient you have ready',
+                  padding: const EdgeInsets.fromLTRB(0, 8, 0, 8),
+                ),
+        ),
+        if (!allGone) ...[
+          ChecklistProgress(
+            checkedCount: counted,
+            total: total,
+            caption: 'gathered',
+          ),
+          const SizedBox(height: 8),
+          for (final ingredient in shown)
+            _GatherItem(
+              key: ValueKey('ingredient-${ingredient.name.toLowerCase()}'),
+              leaving: _leaving.contains(ingredient.name.toLowerCase()),
+              child: CheckableIngredientTile(
+                dense: true,
+                label: ingredient.name,
+                quantity: () {
+                  final q = ingredient.scaledQuantity(
+                    recipe.servings,
+                    recipe.servings,
+                  );
+                  return q.isEmpty ? null : q;
+                }(),
+                checked: checked.contains(ingredient.name.toLowerCase()),
+                onToggle: () => _toggle(ingredient.name.toLowerCase()),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+/// A checklist row that collapses away once its ingredient has been ticked:
+/// it fades out, drifts right and shrinks to zero height, then leaves the
+/// tree entirely so the remaining rows re-flow into place.
+class _GatherItem extends StatelessWidget {
+  const _GatherItem({super.key, required this.leaving, required this.child});
+
+  final bool leaving;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 1, end: leaving ? 0 : 1),
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOutCubic,
+      child: child,
+      builder: (context, factor, child) {
+        final f = factor.clamp(0.0, 1.0);
+        return IgnorePointer(
+          ignoring: leaving,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: 6 * f),
+            child: ClipRect(
+              child: Opacity(
+                opacity: f,
+                child: Transform.translate(
+                  offset: Offset((1 - f) * 36, 0),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: f,
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _ReadyBanner extends StatelessWidget {
+  const _ReadyBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: BoxDecoration(
+        color: c.oliveSoft,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: c.olive.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          const _CelebrationIcon(),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Ready to Cook!', style: context.serif(19, color: c.olive)),
+                const SizedBox(height: 3),
+                Text(
+                  'Every ingredient is ticked — time to get going.',
+                  style: context.ui(12.5, color: c.inkSecondary, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CelebrationIcon extends StatelessWidget {
+  const _CelebrationIcon();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0.6, end: 1),
+      duration: const Duration(milliseconds: 380),
+      curve: Curves.easeOutBack,
+      builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
+      child: Container(
+        width: 44,
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: c.olive, shape: BoxShape.circle),
+        child: Icon(Icons.check_rounded, size: 26, color: c.background),
+      ),
+    );
   }
 }

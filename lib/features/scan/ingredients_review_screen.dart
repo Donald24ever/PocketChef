@@ -15,6 +15,7 @@ import '../../core/widgets/text_fields.dart';
 import '../../data/models/scan.dart';
 import '../../state/app_state_provider.dart';
 import '../../state/domain_providers.dart';
+import 'widgets/detection_overlay.dart';
 
 class IngredientsReviewScreen extends ConsumerStatefulWidget {
   const IngredientsReviewScreen({super.key});
@@ -28,6 +29,13 @@ class _IngredientsReviewScreenState
     extends ConsumerState<IngredientsReviewScreen> {
   final _manual = TextEditingController();
   bool _finding = false;
+
+  /// Index of the photo currently shown in the viewer.
+  int _imageIndex = 0;
+
+  /// Name of the tapped ingredient, if any. Drives the highlight and the
+  /// Keep/Remove card.
+  String? _selected;
 
   @override
   void dispose() {
@@ -44,19 +52,12 @@ class _IngredientsReviewScreenState
       if (session.detected.isNotEmpty) {
         ref.read(pantryProvider.notifier).addFromDetected(session.detected);
       }
-      final suggestions = await ref.read(scanSuggestionsProvider.future);
+      // Resolve the match-up before navigating so the results screen opens
+      // ready. An empty list is fine: the results screen shows the "no suitable
+      // meals" guidance with its own next steps (scan more / add by hand).
+      await ref.read(scanSuggestionsProvider.future);
       if (!mounted) return;
-      if (suggestions.matches.isEmpty) {
-        setState(() => _finding = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'No matches yet — add a few more ingredients and try again.',
-            ),
-          ),
-        );
-        return;
-      }
+      ref.read(recentScanProvider.notifier).dismiss();
       context.go('/recipes?source=scan');
     } catch (_) {
       if (mounted) {
@@ -73,6 +74,22 @@ class _IngredientsReviewScreenState
     ref.read(scanProvider.notifier).freshStart();
     if (context.canPop()) context.pop();
     context.push('/scan');
+  }
+
+  void _select(DetectedIngredient ingredient) {
+    setState(() {
+      _selected = ingredient.name.toLowerCase() == _selected?.toLowerCase()
+          ? null
+          : ingredient.name;
+    });
+  }
+
+  void _remove(String name) {
+    Haptics.light();
+    ref.read(scanProvider.notifier).removeDetected(name);
+    setState(() {
+      if (_selected?.toLowerCase() == name.toLowerCase()) _selected = null;
+    });
   }
 
   Future<void> _addPhotos() async {
@@ -145,6 +162,20 @@ class _IngredientsReviewScreenState
     }
   }
 
+  DetectedIngredient? _selectedItem(ScanSession session) {
+    final name = _selected;
+    if (name == null) return null;
+    for (final item in session.detected) {
+      if (item.name.toLowerCase() == name.toLowerCase()) return item;
+    }
+    return null;
+  }
+
+  List<DetectedIngredient> _boxesFor(ScanSession session, ScanImage image) => [
+    for (final item in session.detected)
+      if (item.box != null && item.sourceSeed == image.seed) item,
+  ];
+
   @override
   Widget build(BuildContext context) {
     final c = context.c;
@@ -168,6 +199,14 @@ class _IngredientsReviewScreenState
       );
     }
 
+    final images = session.images;
+    final imageIndex = images.isEmpty
+        ? 0
+        : _imageIndex.clamp(0, images.length - 1);
+    final currentImage = images.isEmpty ? null : images[imageIndex];
+    final selectedItem = _selectedItem(session);
+    final boxCount = detected.where((d) => d.box != null).length;
+
     return Scaffold(
       body: SafeArea(
         child: Column(
@@ -189,10 +228,15 @@ class _IngredientsReviewScreenState
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('Your ingredients', style: context.serif(26)),
                         Text(
-                          '${detected.length} found in ${session.images.length} '
+                          'We found these ingredients',
+                          style: context.serif(26),
+                        ),
+                        Text(
+                          '${detected.length} detected in ${session.images.length} '
                           '${session.images.length == 1 ? 'photo' : 'photos'}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: context.ui(13.5, color: c.inkSecondary),
                         ),
                       ],
@@ -202,91 +246,170 @@ class _IngredientsReviewScreenState
               ),
             ),
             const SizedBox(height: 16),
-            SizedBox(
-              height: 84,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: EdgeInsets.symmetric(horizontal: context.hPad),
-                children: [
-                  for (final image in session.images)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(16),
-                        child: SizedBox(
-                          width: 84,
-                          height: 84,
-                          child: image.hasBytes
-                              ? Image.memory(image.bytes!, fit: BoxFit.cover)
-                              : DishArtwork(
-                                  seed: 'photo-${image.seed}',
-                                  radius: 16,
-                                ),
-                        ),
-                      ),
-                    ),
-                  PressScale(
-                    onTap: _addPhotos,
-                    child: Container(
-                      width: 84,
-                      height: 84,
-                      decoration: BoxDecoration(
-                        color: c.surface,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: c.hairline,
-                          style: BorderStyle.solid,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.add_a_photo_rounded,
-                            size: 21,
-                            color: c.inkSecondary,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Add',
-                            style: context.ui(
-                              12,
-                              weight: FontWeight.w600,
-                              color: c.inkSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (session.phase == ScanPhase.analyzing)
-              Padding(
-                padding: EdgeInsets.fromLTRB(context.hPad, 14, context.hPad, 0),
-                child: Row(
-                  children: [
-                    const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      'Updating ingredients…',
-                      style: context.ui(13.5, color: c.inkSecondary),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: 20),
             Expanded(
               child: SingleChildScrollView(
                 padding: EdgeInsets.fromLTRB(context.hPad, 0, context.hPad, 24),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (currentImage != null)
+                      ScanDetectionView(
+                        image: currentImage,
+                        detections: _boxesFor(session, currentImage),
+                        selectedName: _selected,
+                        onSelect: _select,
+                      ),
+                    if (boxCount > 0) ...[
+                      const SizedBox(height: 10),
+                      Center(
+                        child: Text(
+                          'Tap a box to keep or remove it',
+                          style: context.ui(12.5, color: c.inkTertiary),
+                        ),
+                      ),
+                    ],
+                    if (images.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 84,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            for (var i = 0; i < images.length; i++)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 10),
+                                child: PressScale(
+                                  onTap: () {
+                                    Haptics.selection();
+                                    setState(() {
+                                      _imageIndex = i;
+                                      _selected = null;
+                                    });
+                                  },
+                                  child: Container(
+                                    width: 84,
+                                    height: 84,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: i == imageIndex
+                                            ? c.primary
+                                            : c.hairline,
+                                        width: i == imageIndex ? 2.5 : 1,
+                                      ),
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: images[i].hasBytes
+                                        ? Image.memory(
+                                            images[i].bytes!,
+                                            fit: BoxFit.cover,
+                                          )
+                                        : DishArtwork(
+                                            seed: 'photo-${images[i].seed}',
+                                            radius: 0,
+                                          ),
+                                  ),
+                                ),
+                              ),
+                            PressScale(
+                              onTap: _addPhotos,
+                              child: Container(
+                                width: 84,
+                                height: 84,
+                                decoration: BoxDecoration(
+                                  color: c.surface,
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(color: c.hairline),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(
+                                      Icons.add_a_photo_rounded,
+                                      size: 21,
+                                      color: c.inkSecondary,
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Text(
+                                      'Add',
+                                      style: context.ui(
+                                        12,
+                                        weight: FontWeight.w600,
+                                        color: c.inkSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 14),
+                    if (session.phase == ScanPhase.analyzing)
+                      Row(
+                        children: [
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: 10),
+                          Text(
+                            'Updating ingredients…',
+                            style: context.ui(13.5, color: c.inkSecondary),
+                          ),
+                        ],
+                      )
+                    else if (detected.isNotEmpty)
+                      Row(
+                            children: [
+                              const Icon(
+                                Icons.check_circle_rounded,
+                                size: 18,
+                                color: Color(0xFF5E8B57),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  boxCount > 0
+                                      ? 'Ingredient detection successful'
+                                      : 'Ingredients confirmed',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.ui(
+                                    13.5,
+                                    weight: FontWeight.w600,
+                                    color: c.olive,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                          .animate()
+                          .fadeIn(
+                            duration: 300.ms,
+                            curve: Curves.easeOut,
+                          )
+                          .slideY(
+                            begin: 0.25,
+                            end: 0,
+                            duration: 300.ms,
+                            curve: Curves.easeOutCubic,
+                          ),
+                    if (selectedItem != null) ...[
+                      const SizedBox(height: 14),
+                      _SelectionCard(
+                        ingredient: selectedItem,
+                        onKeep: () {
+                          Haptics.selection();
+                          setState(() => _selected = null);
+                        },
+                        onRemove: () => _remove(selectedItem.name),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
@@ -294,15 +417,10 @@ class _IngredientsReviewScreenState
                         for (var i = 0; i < detected.length; i++)
                           IngredientChip(
                                 label: detected[i].name,
-                                confidence: detected[i].sourceSeed == -1
+                                confidence: detected[i].isManual
                                     ? null
                                     : detected[i].confidence,
-                                onDelete: () {
-                                  Haptics.light();
-                                  ref
-                                      .read(scanProvider.notifier)
-                                      .removeDetected(detected[i].name);
-                                },
+                                onDelete: () => _remove(detected[i].name),
                               )
                               .animate()
                               .fadeIn(
@@ -319,6 +437,40 @@ class _IngredientsReviewScreenState
                               ),
                       ],
                     ),
+                    if (session.lowConfidence.isNotEmpty) ...[
+                      const SizedBox(height: 16),
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: c.surface,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: c.hairline),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.help_outline_rounded,
+                              size: 18,
+                              color: c.inkSecondary,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'We also spotted something we weren\'t sure '
+                                'about (${session.lowConfidence.join(', ')}). '
+                                'Add anything that belongs below.',
+                                style: context.ui(
+                                  13,
+                                  color: c.inkSecondary,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 22),
                     Row(
                       children: [
@@ -434,6 +586,81 @@ class _IngredientsReviewScreenState
   }
 }
 
+/// The card shown when a bounding box is tapped: the ingredient name, its
+/// confidence, and the two corrective actions.
+class _SelectionCard extends StatelessWidget {
+  const _SelectionCard({
+    required this.ingredient,
+    required this.onKeep,
+    required this.onRemove,
+  });
+
+  final DetectedIngredient ingredient;
+  final VoidCallback onKeep;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    final accent = confidenceColor(ingredient.confidence);
+    return Container(
+          padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+          decoration: BoxDecoration(
+            color: c.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: accent.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  ingredient.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.ui(15, weight: FontWeight.w700),
+                ),
+              ),
+              Text(
+                '${(ingredient.confidence * 100).round()}%',
+                style: context.ui(13, color: c.inkTertiary),
+              ),
+              const SizedBox(width: 4),
+              TextButton(
+                onPressed: onKeep,
+                style: TextButton.styleFrom(
+                  foregroundColor: c.olive,
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Keep'),
+              ),
+              TextButton(
+                onPressed: onRemove,
+                style: TextButton.styleFrom(
+                  foregroundColor: c.error,
+                  visualDensity: VisualDensity.compact,
+                ),
+                child: const Text('Remove'),
+              ),
+            ],
+          ),
+        )
+        .animate()
+        .fadeIn(duration: 200.ms, curve: Curves.easeOut)
+        .slideY(
+          begin: 0.2,
+          end: 0,
+          duration: 220.ms,
+          curve: Curves.easeOutCubic,
+        );
+  }
+}
+
 class NoIngredientsView extends StatelessWidget {
   const NoIngredientsView({super.key, required this.onScan});
 
@@ -457,12 +684,13 @@ class NoIngredientsView extends StatelessWidget {
             child: Icon(Icons.search_off_rounded, size: 38, color: c.olive),
           ),
           const SizedBox(height: 22),
-          Text('Nothing to review', style: context.serif(22)),
+          Text('No cooking ingredients detected', style: context.serif(22)),
           const SizedBox(height: 10),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 300),
             child: Text(
-              'We could not find ingredients in this scan. Try again with better light.',
+              'Try scanning your fridge, cupboard, worktop, or ingredients '
+              'directly — with good light and no blur.',
               textAlign: TextAlign.center,
               style: context.ui(15, color: c.inkSecondary, height: 1.5),
             ),

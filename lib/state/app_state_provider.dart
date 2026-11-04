@@ -181,6 +181,36 @@ class AppStateNotifier extends AsyncNotifier<AppState> {
     }
   }
 
+  /// Erases the account end-to-end: local documents, the Firestore profile
+  /// and meta data, then the Firebase account itself. Falls back gracefully
+  /// when any backend step fails so the user is never left signed in to a
+  /// half-deleted session.
+  Future<void> deleteAccount() async {
+    final current = state.value;
+    if (current == null) return;
+    final profile = current.profile;
+    final uid = profile.uid;
+
+    await LocalStore.instance.clear(uid.isEmpty ? 'guest' : uid);
+    if (uid.isNotEmpty) {
+      await ref.read(cloudStoreProvider).deleteUserData(uid);
+      try {
+        await ref.read(authRepositoryProvider).deleteAccount(profile.email);
+      } catch (_) {
+        // The local and cloud data are gone; the auth record may have been
+        // removed elsewhere or needs a fresh sign-in. Continue to sign out.
+      }
+      ref
+          .read(securityAuditProvider.notifier)
+          .record('Account deleted', 'Profile, saves and plans removed');
+    } else {
+      ref
+          .read(securityAuditProvider.notifier)
+          .record('Account deleted', 'Guest session data cleared');
+    }
+    await signOut();
+  }
+
   Future<void> setTheme(ThemePreference theme) =>
       _update((s) => s.copyWith(theme: theme));
 

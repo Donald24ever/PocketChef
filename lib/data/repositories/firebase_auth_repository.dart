@@ -87,7 +87,9 @@ class FirebaseAuthRepository implements AuthRepository {
       if (idToken == null || idToken.isEmpty) {
         throw const AuthException(
           'google-token',
-          'Google did not return a sign-in token. Please try again.',
+          'Google didn’t return a sign-in token. This build is missing the '
+              'OAuth web client id (GOOGLE_WEB_CLIENT_ID) or it does not '
+              'match the Firebase project — rebuild with the right value.',
         );
       }
 
@@ -202,10 +204,23 @@ class FirebaseAuthRepository implements AuthRepository {
   }
 
   /// Restores the Firebase session persisted by the SDK (if any) so an
-  /// app restart lands the user straight back in their account.
+  /// app restart lands the user straight back in their account. On a cold
+  /// start the SDK restores the saved session asynchronously, so when
+  /// [FirebaseAuth.currentUser] is not set yet we wait for the first
+  /// auth-state event instead of giving up early.
   @override
   Future<AuthResult?> restoreSession() async {
-    final user = _auth.currentUser;
+    var user = _auth.currentUser;
+    if (user == null) {
+      try {
+        user = await _auth
+            .authStateChanges()
+            .first
+            .timeout(const Duration(milliseconds: 1500));
+      } catch (_) {
+        return null;
+      }
+    }
     if (user == null) return null;
     return _result(user, _providerFor(user));
   }

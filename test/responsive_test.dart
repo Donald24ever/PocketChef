@@ -57,9 +57,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.takeException(), isNull);
-    expect(find.text('Start cooking'), findsOneWidget);
+    expect(find.textContaining('Start Cooking'), findsOneWidget);
 
-    await tester.tap(find.text('Start cooking'));
+    await tester.tap(find.textContaining('Start Cooking'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.takeException(), isNull);
@@ -81,9 +81,10 @@ void main() {
     await tester.tap(find.text('Run a demo scan'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 2400));
+    await tester.pump(const Duration(milliseconds: 900));
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(tester.takeException(), isNull);
-    expect(find.text('Your ingredients'), findsOneWidget);
+    expect(find.text('We found these ingredients'), findsOneWidget);
   });
 }

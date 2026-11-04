@@ -14,8 +14,10 @@ import '../features/nigerian/nigerian_screen.dart';
 import '../features/plan/plan_screen.dart';
 import '../features/profile/profile_screen.dart';
 import '../features/profile/privacy_screen.dart';
+import '../features/profile/scan_history_screen.dart';
 import '../features/recipes/recipe_detail_screen.dart';
 import '../features/recipes/recipes_screen.dart';
+import '../features/recipes/dinner_in_20_screen.dart';
 import '../features/recipes/search_screen.dart';
 import '../features/saved/saved_screen.dart';
 import '../features/scan/ingredients_review_screen.dart';
@@ -247,6 +249,11 @@ final routerProvider = Provider<GoRouter>((ref) {
             _slideUp(context, state, const SearchScreen()),
       ),
       GoRoute(
+        path: '/dinner-in-20',
+        pageBuilder: (context, state) =>
+            _slideUp(context, state, const DinnerIn20Screen()),
+      ),
+      GoRoute(
         path: '/nigerian',
         pageBuilder: (context, state) => _slideIn(
           context,
@@ -260,6 +267,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/privacy',
         pageBuilder: (context, state) =>
             _slideIn(context, state, const PrivacyScreen()),
+      ),
+      GoRoute(
+        path: '/scan-history',
+        pageBuilder: (context, state) =>
+            _slideIn(context, state, const ScanHistoryScreen()),
       ),
       GoRoute(
         path: '/legal/privacy',

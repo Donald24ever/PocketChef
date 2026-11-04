@@ -10,6 +10,7 @@ import '../../core/widgets/misc.dart';
 import '../../core/widgets/skeleton.dart';
 import '../../core/widgets/state_views.dart';
 import '../../data/models/recipe.dart';
+import '../../data/services/ai_service.dart';
 import '../../state/domain_providers.dart';
 import 'widgets/recipe_widgets.dart';
 
@@ -40,6 +41,9 @@ class _RecipesScreenState extends ConsumerState<RecipesScreen> {
   void initState() {
     super.initState();
     if (widget.source == 'quick') _filters.add('quick');
+    if (widget.source == 'scan') {
+      ref.read(recentScanProvider.notifier).dismiss();
+    }
   }
 
   bool _matches(Recipe recipe) {
@@ -220,7 +224,7 @@ class _RecipesScreenState extends ConsumerState<RecipesScreen> {
                       ),
                     ),
                     loading: () => Text(
-                      'Matching recipes to your scan…',
+                      'Generating recipe suggestions…',
                       style: context.ui(
                         14,
                         weight: FontWeight.w600,
@@ -228,7 +232,7 @@ class _RecipesScreenState extends ConsumerState<RecipesScreen> {
                       ),
                     ),
                     error: (_, _) => Text(
-                      'Scan match-up failed',
+                      'Recipe matching hit a snag',
                       style: context.ui(
                         14,
                         weight: FontWeight.w600,
@@ -269,31 +273,126 @@ class _RecipesScreenState extends ConsumerState<RecipesScreen> {
         error: (error, _) => SliverToBoxAdapter(
           child: ErrorStateView(
             title: 'Could not match recipes',
-            message: 'We lost the connection while matching your scan.',
+            message: 'Matching your scan hit a snag. Try again.',
             onRetry: () => ref.invalidate(scanSuggestionsProvider),
           ),
         ),
         data: (suggestion) {
           if (suggestion.matches.isEmpty) {
-            return const SliverToBoxAdapter(
-              child: EmptyStateView(
-                icon: Icons.restaurant_menu_rounded,
-                title: 'No direct matches',
-                message: 'Nothing in the current menu uses your scan. Add more photos or explore everything below.',
-                compact: true,
-              ),
-            );
+            return const SliverToBoxAdapter(child: _NoSuitableMeals());
           }
-          return SliverList.separated(
-            itemCount: suggestion.matches.length,
-            separatorBuilder: (_, _) => const SizedBox(height: 6),
-            itemBuilder: (context, index) {
-              final match = suggestion.matches[index];
-              return RecipeRow(recipe: match.recipe, subtitle: match.reason);
-            },
+          return SliverMainAxisGroup(
+            slivers: [
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(20, 12, 20, 2),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.auto_awesome_rounded,
+                        size: 15,
+                        color: Color(0xFF9C9488),
+                      ),
+                      SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Best match first — meals that use the most of your scan',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF9C9488),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              SliverList.separated(
+                itemCount: suggestion.matches.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (context, index) {
+                  final match = suggestion.matches[index];
+                  return RecipeRow(
+                    recipe: match.recipe,
+                    subtitle: _matchSubtitle(match),
+                  );
+                },
+              ),
+            ],
           );
         },
       ),
     ];
+  }
+
+  /// One-line summary under a suggestion: the match headline plus the
+  /// ingredients the shopper still needs to buy.
+  static String _matchSubtitle(RecipeMatch match) {
+    if (match.missing.isEmpty) return '${match.reason} — nothing to buy';
+    final shown = match.missing.take(3).join(', ');
+    final more = match.missing.length > 3 ? ' +${match.missing.length - 3}' : '';
+    return '${match.reason} · Missing: $shown$more';
+  }
+}
+
+/// Shown when nothing in the catalog overlaps enough with the scan. Offers the
+/// two ways forward: detect more food, or add ingredients by hand.
+class _NoSuitableMeals extends StatelessWidget {
+  const _NoSuitableMeals();
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: context.hPad, vertical: 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 88,
+            height: 88,
+            decoration: BoxDecoration(color: c.oliveSoft, shape: BoxShape.circle),
+            child: Icon(Icons.restaurant_menu_rounded, size: 38, color: c.olive),
+          ),
+          const SizedBox(height: 22),
+          Text(
+            'No suitable meals found',
+            textAlign: TextAlign.center,
+            style: context.serif(22, height: 1.25),
+          ),
+          const SizedBox(height: 10),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 320),
+            child: Text(
+              'No suitable meals found using the detected ingredients. '
+              'Scan more food or add what you have by hand.',
+              textAlign: TextAlign.center,
+              style: context.ui(15, color: c.inkSecondary, height: 1.5),
+            ),
+          ),
+          const SizedBox(height: 24),
+          PrimaryButton(
+            label: 'Scan More Ingredients',
+            expanded: false,
+            onTap: () {
+              Haptics.light();
+              context.push('/scan');
+            },
+          ),
+          const SizedBox(height: 10),
+          TextButton(
+            onPressed: () {
+              Haptics.light();
+              context.push('/scan/review');
+            },
+            child: Text(
+              'Add Ingredients Manually',
+              style: context.ui(14.5, weight: FontWeight.w700, color: c.primary),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

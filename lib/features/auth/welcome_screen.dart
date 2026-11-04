@@ -1,7 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/firebase/firebase_bootstrap.dart';
 import '../../core/theme/theme_extensions.dart';
 import '../../core/utils/haptics.dart';
 import '../../core/widgets/artwork.dart';
@@ -229,25 +231,40 @@ class _WelcomeScreenState extends ConsumerState<WelcomeScreen> {
                   ),
                   label: const Text('Google'),
                 ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () => _signInSocial(() async {
-                          final result = await ref
-                              .read(authRepositoryProvider)
-                              .signInWithApple();
-                          await ref
-                              .read(appStateProvider.notifier)
-                              .signIn(result);
-                        }),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: c.surface,
-                    minimumSize: const Size.fromHeight(54),
+                if (!FirebaseBootstrap.isReady) ...[
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    child: Text(
+                      'Demo build — Google signs in with a sample account. '
+                      'A Firebase-enabled build signs in with your real Gmail.',
+                      textAlign: TextAlign.center,
+                      style: context.ui(12, color: c.inkTertiary, height: 1.45),
+                    ),
                   ),
-                  icon: const Icon(Icons.apple_rounded, size: 22),
-                  label: const Text('Apple'),
-                ),
+                ],
+                if (defaultTargetPlatform == TargetPlatform.iOS ||
+                    defaultTargetPlatform == TargetPlatform.macOS) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _busy
+                        ? null
+                        : () => _signInSocial(() async {
+                            final result = await ref
+                                .read(authRepositoryProvider)
+                                .signInWithApple();
+                            await ref
+                                .read(appStateProvider.notifier)
+                                .signIn(result);
+                          }),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: c.surface,
+                      minimumSize: const Size.fromHeight(54),
+                    ),
+                    icon: const Icon(Icons.apple_rounded, size: 22),
+                    label: const Text('Apple'),
+                  ),
+                ],
                 const SizedBox(height: 20),
                 Center(
                   child: TextButton(

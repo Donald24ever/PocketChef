@@ -294,7 +294,7 @@ class PrivacyScreen extends ConsumerWidget {
                             label: 'Delete my account',
                             caption: 'Erase account and data',
                             danger: true,
-                            onTap: () => _deleteAccount(context, ref, profile.email),
+                            onTap: () => _deleteAccount(context, ref),
                           ),
                         ),
                       ],
@@ -302,7 +302,7 @@ class PrivacyScreen extends ConsumerWidget {
                     const SizedBox(height: 6),
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () => _deleteAccount(context, ref, profile.email),
+                      onTap: () => _deleteAccount(context, ref),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
                         child: Text(
@@ -654,7 +654,7 @@ class PrivacyScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _deleteAccount(BuildContext context, WidgetRef ref, String email) async {
+  Future<void> _deleteAccount(BuildContext context, WidgetRef ref) async {
     Haptics.light();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -684,11 +684,20 @@ class PrivacyScreen extends ConsumerWidget {
     );
     if (confirmed != true || !context.mounted) return;
     Haptics.medium();
-    await ref.read(authRepositoryProvider).deleteAccount(email);
-    ref
-        .read(securityAuditProvider.notifier)
-        .record('Account deleted', 'All personal data erased');
-    await ref.read(appStateProvider.notifier).signOut();
+    try {
+      await ref.read(appStateProvider.notifier).deleteAccount();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Account and data deleted.')),
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Account deletion failed. Try again.')),
+        );
+      }
+    }
   }
 }
 

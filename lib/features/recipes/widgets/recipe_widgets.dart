@@ -61,6 +61,44 @@ class BookmarkButton extends ConsumerWidget {
   }
 }
 
+/// Easy / Medium / Hard pill shown next to every meal so the difficulty of a
+/// suggestion can be read at a glance.
+class DifficultyBadge extends StatelessWidget {
+  const DifficultyBadge({super.key, required this.difficulty, this.dense = false});
+
+  final Difficulty difficulty;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    final (bg, fg) = switch (difficulty) {
+      Difficulty.easy => (c.oliveSoft, c.olive),
+      Difficulty.medium => (c.primary.withValues(alpha: 0.14), c.primaryDeep),
+      Difficulty.hard => (c.surfaceAlt, c.inkSecondary),
+    };
+    return Container(
+      height: dense ? 22 : 24,
+      padding: EdgeInsets.symmetric(horizontal: dense ? 8 : 10),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        difficulty.label,
+        maxLines: 1,
+        style: context.ui(
+          dense ? 11 : 11.5,
+          weight: FontWeight.w700,
+          color: fg,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+}
+
 class RecipeRow extends StatelessWidget {
   const RecipeRow({
     super.key,
@@ -124,7 +162,7 @@ class RecipeRow extends StatelessWidget {
                   const SizedBox(height: 10),
                   Wrap(
                     spacing: 8,
-                    runSpacing: 2,
+                    runSpacing: 6,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Row(
@@ -146,16 +184,7 @@ class RecipeRow extends StatelessWidget {
                           ),
                         ],
                       ),
-                      Text(
-                        recipe.difficulty.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.ui(
-                          12.5,
-                          weight: FontWeight.w600,
-                          color: c.inkSecondary,
-                        ),
-                      ),
+                      DifficultyBadge(difficulty: recipe.difficulty),
                     ],
                   ),
                 ],
@@ -347,11 +376,19 @@ class RecipeTile extends StatelessWidget {
             style: context.ui(15.5, weight: FontWeight.w700, height: 1.3),
           ),
           const SizedBox(height: 4),
-          Text(
-            subtitle ?? '${recipe.minutes} min · ${recipe.difficulty.label}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: context.ui(12.5, color: c.inkSecondary),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                subtitle ?? '${recipe.minutes} min',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.ui(12.5, color: c.inkSecondary),
+              ),
+              DifficultyBadge(difficulty: recipe.difficulty, dense: true),
+            ],
           ),
         ],
       ),

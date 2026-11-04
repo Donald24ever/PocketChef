@@ -29,7 +29,7 @@ enum Difficulty {
   String get label => switch (this) {
     Difficulty.easy => 'Easy',
     Difficulty.medium => 'Medium',
-    Difficulty.hard => 'Involved',
+    Difficulty.hard => 'Hard',
   };
 }
 
@@ -232,6 +232,9 @@ class Recipe {
   bool get isNigerian => heritage != null || region == 'Nigeria';
 
   bool get isQuick => minutes <= 25;
+
+  /// Total time from "start chopping" to "on the table": prep + cook.
+  int get totalMinutes => minutes;
 
   String get foodCategory {
     final declared = category;

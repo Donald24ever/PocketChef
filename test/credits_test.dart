@@ -18,7 +18,7 @@ void main() {
     );
     await tester.pump();
 
-    expect(photoCredits.length, 87);
+    expect(photoCredits.length, 95);
     final covered = photoCredits.map((c) => c.dish).toSet();
     final missing = kCatalog
         .where((r) => r.imageUrl.isNotEmpty && !covered.contains(r.title))

@@ -12,6 +12,7 @@ import '../../core/widgets/recipe_image.dart';
 import '../../core/widgets/skeleton.dart';
 import '../../data/models/recipe.dart';
 import '../../state/domain_providers.dart';
+import 'widgets/checkable_ingredient_tile.dart';
 import 'widgets/recipe_widgets.dart';
 
 class RecipeDetailScreen extends ConsumerStatefulWidget {
@@ -32,6 +33,18 @@ class _RecipeDetailScreenState extends ConsumerState<RecipeDetailScreen> {
     super.initState();
     final recipe = ref.read(recipeRepositoryProvider).byId(widget.recipeId);
     _servings = recipe?.servings ?? 2;
+    if (recipe != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final pantry = ref
+            .read(pantryProvider)
+            .map((e) => e.name.toLowerCase())
+            .toSet();
+        ref
+            .read(ingredientChecklistProvider.notifier)
+            .seed(recipe.id, pantry);
+      });
+    }
   }
 
   @override
@@ -56,8 +69,12 @@ class _RecipeDetailScreenState extends ConsumerState<RecipeDetailScreen> {
         return names;
       }),
     );
-    final matched = recipe.matchedWith(pantryNames);
-    final missing = recipe.missingFrom(pantryNames);
+    final checked = ref.watch(
+      ingredientChecklistProvider.select((s) => s[recipe.id] ?? const {}),
+    );
+    final onHand = availableIngredients(checked, pantryNames);
+    final matched = recipe.matchedWith(onHand);
+    final missing = recipe.missingFrom(onHand);
     final viewTop = MediaQuery.paddingOf(context).top;
 
     return Scaffold(
@@ -236,28 +253,12 @@ class _RecipeDetailScreenState extends ConsumerState<RecipeDetailScreen> {
                     const Divider(height: 32),
                     Text('You will need', style: context.serif(22)),
                     const SizedBox(height: 12),
-                    for (final ingredient in recipe.ingredients)
-                      _IngredientRow(
-                        ingredient: ingredient,
-                        servings: _servings,
-                        baseServings: recipe.servings,
-                        available: pantryNames.contains(
-                          ingredient.name.toLowerCase(),
-                        ),
-                        onAdd: () {
-                          Haptics.light();
-                          ref.read(shoppingProvider.notifier).addMissing([
-                            ingredient.name,
-                          ], source: recipe.title);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(
-                                '${ingredient.name} added to groceries',
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                    _ChecklistSection(
+                      recipe: recipe,
+                      servings: _servings,
+                      baseServings: recipe.servings,
+                      pantryNames: pantryNames,
+                    ),
                     const SizedBox(height: 24),
                     Row(
                       children: [
@@ -357,18 +358,93 @@ class _RecipeDetailScreenState extends ConsumerState<RecipeDetailScreen> {
               const SizedBox(width: 14),
               Expanded(
                 child: PrimaryButton(
-                  label: 'Start cooking',
+                  label: '[ Start Cooking ]',
                   icon: Icons.soup_kitchen_rounded,
-                  onTap: () {
-                    Haptics.medium();
-                    RouteGuard.push(context, '/cook/${recipe.id}');
-                  },
+                  onTap: () => _startCooking(recipe, missing),
                 ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  void _startCooking(Recipe recipe, List<String> missing) {
+    Haptics.medium();
+    if (missing.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: const Text('All ingredients ready — happy cooking!'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      RouteGuard.push(context, '/cook/${recipe.id}');
+      return;
+    }
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        final c = dialogContext.c;
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(26),
+          ),
+          title: Text('Missing ingredients', style: dialogContext.serif(22)),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  missing.length == 1
+                      ? 'This ingredient is still unchecked:'
+                      : 'These ingredients are still unchecked:',
+                  style: dialogContext.ui(
+                    14.5,
+                    color: c.inkSecondary,
+                    height: 1.5,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                for (final item in missing)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      '•  $item',
+                      style: dialogContext.ui(15, weight: FontWeight.w600),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                Text(
+                  'Tick what you already have on the checklist and it '
+                  'instantly moves to the ready list.',
+                  style: dialogContext.ui(
+                    12.5,
+                    color: c.inkTertiary,
+                    height: 1.4,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Not now'),
+            ),
+            TextButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                RouteGuard.push(context, '/cook/${recipe.id}');
+              },
+              child: const Text('Cook anyway'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -441,56 +517,77 @@ class _MatchStrip extends ConsumerWidget {
   }
 }
 
-class _IngredientRow extends StatelessWidget {
-  const _IngredientRow({
-    required this.ingredient,
+class _ChecklistSection extends ConsumerWidget {
+  const _ChecklistSection({
+    required this.recipe,
     required this.servings,
     required this.baseServings,
-    required this.available,
-    required this.onAdd,
+    required this.pantryNames,
   });
 
-  final RecipeIngredient ingredient;
+  final Recipe recipe;
   final int servings;
   final int baseServings;
-  final bool available;
-  final VoidCallback onAdd;
+  final Set<String> pantryNames;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final checked = ref.watch(
+      ingredientChecklistProvider.select((s) => s[recipe.id] ?? const {}),
+    );
+    final checkedCount = recipe.ingredients
+        .where((i) => checked.contains(i.name.toLowerCase()))
+        .length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ChecklistProgress(
+          checkedCount: checkedCount,
+          total: recipe.ingredients.length,
+          caption: 'ticked',
+        ),
+        const SizedBox(height: 6),
+        for (final ingredient in recipe.ingredients)
+          CheckableIngredientTile(
+            label: ingredient.name,
+            checked: checked.contains(ingredient.name.toLowerCase()),
+            quantity: () {
+              final q = ingredient.scaledQuantity(servings, baseServings);
+              return q.isEmpty ? null : q;
+            }(),
+            onToggle: () => ref
+                .read(ingredientChecklistProvider.notifier)
+                .toggle(recipe.id, ingredient.name.toLowerCase()),
+            trailing: checked.contains(ingredient.name.toLowerCase())
+              ? null
+              : _PantryHint(
+                  inPantry: pantryNames.contains(
+                    ingredient.name.toLowerCase(),
+                  ),
+                ),
+          ),
+      ],
+    );
+  }
+}
+
+class _PantryHint extends StatelessWidget {
+  const _PantryHint({this.inPantry = false});
+
+  final bool inPantry;
 
   @override
   Widget build(BuildContext context) {
     final c = context.c;
-    final quantity = ingredient.scaledQuantity(servings, baseServings);
+    if (!inPantry) {
+      return const SizedBox.shrink();
+    }
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 92,
-            child: Text(
-              quantity.isEmpty ? '—' : quantity,
-              style: context.ui(14, weight: FontWeight.w700, color: c.olive),
-            ),
-          ),
-          Expanded(
-            child: Text(ingredient.name, style: context.ui(15.5, height: 1.3)),
-          ),
-          if (available)
-            Icon(Icons.check_circle_rounded, size: 20, color: c.olive)
-          else
-            InkWell(
-              onTap: onAdd,
-              borderRadius: BorderRadius.circular(12),
-              child: SizedBox(
-                width: 44,
-                height: 44,
-                child: Icon(
-                  Icons.add_shopping_cart_rounded,
-                  size: 19,
-                  color: c.inkTertiary,
-                ),
-              ),
-            ),
-        ],
+      padding: const EdgeInsets.only(left: 10),
+      child: Text(
+        'in pantry',
+        style: context.ui(11.5, weight: FontWeight.w700, color: c.olive),
       ),
     );
   }

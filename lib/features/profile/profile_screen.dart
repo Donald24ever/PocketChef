@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../core/firebase/firebase_bootstrap.dart';
 import '../../core/theme/theme_extensions.dart';
 import '../../core/utils/haptics.dart';
 import '../../core/widgets/buttons.dart';
@@ -30,6 +31,7 @@ class ProfileScreen extends ConsumerWidget {
     final favorites = ref.watch(favoritesProvider).recipeIds.length;
     final planCount = ref.watch(plannerProvider).length;
     final pantryCount = ref.watch(pantryProvider).length;
+    final scanHistoryCount = ref.watch(scanHistoryProvider).length;
     final authed = async.value?.authed ?? false;
 
     return Scaffold(
@@ -72,15 +74,32 @@ class ProfileScreen extends ConsumerWidget {
                         Container(
                           width: 68,
                           height: 68,
+                          clipBehavior: Clip.antiAlias,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: c.primary.withValues(alpha: 0.15),
                             shape: BoxShape.circle,
                           ),
-                          child: Text(
-                            profile.initials,
-                            style: context.serif(26, color: c.primaryDeep),
-                          ),
+                          child: profile.hasPhoto
+                              ? Image.network(
+                                  profile.photoUrl!,
+                                  width: 68,
+                                  height: 68,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) {
+                                    return Text(
+                                      profile.initials,
+                                      style: context.serif(
+                                        26,
+                                        color: c.primaryDeep,
+                                      ),
+                                    );
+                                  },
+                                )
+                              : Text(
+                                  profile.initials,
+                                  style: context.serif(26, color: c.primaryDeep),
+                                ),
                         ),
                         const SizedBox(width: 16),
                         Expanded(
@@ -130,13 +149,32 @@ class ProfileScreen extends ConsumerWidget {
                     const SizedBox(height: 18),
                     Row(
                       children: [
-                        _StatBox(label: 'Saved', value: '$favorites'),
+                        _StatBox(label: 'Saved recipes', value: '$favorites'),
                         const SizedBox(width: 10),
-                        _StatBox(label: 'Planned', value: '$planCount'),
+                        _StatBox(label: 'Favourite meals', value: '$planCount'),
                         const SizedBox(width: 10),
-                        _StatBox(label: 'Pantry', value: '$pantryCount'),
+                        _StatBox(label: 'Pantry items', value: '$pantryCount'),
                       ],
                     ),
+                    if (profile.createdAt != null ||
+                        profile.lastLoginAt != null) ...[
+                      const SizedBox(height: 16),
+                      Divider(height: 1, color: c.hairline),
+                      const SizedBox(height: 14),
+                      _MetaRow(
+                        icon: Icons.calendar_month_outlined,
+                        label: 'Member since',
+                        value: _date(profile.createdAt),
+                      ),
+                      if (profile.lastLoginAt != null) ...[
+                        const SizedBox(height: 10),
+                        _MetaRow(
+                          icon: Icons.schedule_rounded,
+                          label: 'Last sign-in',
+                          value: _date(profile.lastLoginAt),
+                        ),
+                      ],
+                    ],
                   ],
                 ),
               ),
@@ -366,20 +404,59 @@ class ProfileScreen extends ConsumerWidget {
                     ),
                     const Divider(height: 1),
                     _LinkRow(
+                      icon: Icons.history_rounded,
+                      title: 'Scan history',
+                      value: scanHistoryCount == 0
+                          ? 'No scans yet'
+                          : '$scanHistoryCount '
+                              '${scanHistoryCount == 1 ? 'scan' : 'scans'}',
+                      onTap: () {
+                        Haptics.light();
+                        context.push('/scan-history');
+                      },
+                    ),
+                    const Divider(height: 1, indent: 54),
+                    _LinkRow(
                       icon: Icons.cloud_outlined,
                       title: 'Cloud sync',
-                      value: 'Demo data',
+                      value: FirebaseBootstrap.isReady
+                          ? 'Synced to your account'
+                          : 'Stored on this device',
                       onTap: () {
                         Haptics.light();
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
+                          SnackBar(
                             content: Text(
-                              'Cloud sync connects when you add your Firebase project (see README).',
+                              FirebaseBootstrap.isReady
+                                  ? 'Your recipes, plan and pantry are synced to your account.'
+                                  : 'Sign in to back up your recipes, plan and pantry across devices.',
                             ),
                           ),
                         );
                       },
                     ),
+                    if (authed && !profile.isGuest) ...[
+                      _LinkRow(
+                        icon: Icons.switch_account_rounded,
+                        title: 'Switch account',
+                        value: 'Choose another Google account',
+                        onTap: () {
+                          Haptics.light();
+                          _switchAccount(context, ref);
+                        },
+                      ),
+                      const Divider(height: 1, indent: 54),
+                      _LinkRow(
+                        icon: Icons.delete_forever_outlined,
+                        title: 'Delete account',
+                        value: 'Erase profile and data',
+                        onTap: () {
+                          Haptics.light();
+                          _confirmDeleteAccount(context, ref);
+                        },
+                      ),
+                      const Divider(height: 1, indent: 54),
+                    ],
                     _LinkRow(
                       icon: Icons.shield_outlined,
                       title: 'Privacy & security',
@@ -786,6 +863,114 @@ class ProfileScreen extends ConsumerWidget {
       if (context.mounted) context.go('/welcome');
     }
   }
+
+  String _date(DateTime? at) {
+    if (at == null) return '—';
+    const months = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+    final local = at.toLocal();
+    return '${local.day} ${months[local.month - 1]} ${local.year}';
+  }
+
+  Future<void> _switchAccount(BuildContext context, WidgetRef ref) async {
+    final profile =
+        ref.read(appStateProvider).value?.profile ?? UserProfile.guest;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final c = dialogContext.c;
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(26),
+          ),
+          title: Text('Switch account?', style: dialogContext.serif(22)),
+          content: Text(
+            'This signs out ${profile.email.isEmpty ? 'your account' : profile.email} '
+            'and opens Google’s account picker so you can switch.',
+            style: dialogContext.ui(15, color: c.inkSecondary, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Stay'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Switch'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true) return;
+    Haptics.medium();
+    await ref.read(appStateProvider.notifier).signOut();
+    try {
+      final result = await ref.read(authRepositoryProvider).signInWithGoogle();
+      await ref.read(appStateProvider.notifier).signIn(result);
+    } catch (_) {
+      // Sign-out already redirected to /welcome; nothing else to do.
+    }
+  }
+
+  Future<void> _confirmDeleteAccount(BuildContext context, WidgetRef ref) async {
+    Haptics.medium();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        final c = dialogContext.c;
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(26),
+          ),
+          title: Text('Delete your account?', style: dialogContext.serif(22)),
+          content: Text(
+            'Your profile, saved recipes, favourite meals, shopping lists and '
+            'plans will be removed from PocketChef. This cannot be undone.',
+            style: dialogContext.ui(15, color: c.inkSecondary, height: 1.5),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Keep account'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: TextButton.styleFrom(foregroundColor: c.error),
+              child: const Text('Delete'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !context.mounted) return;
+    try {
+      await ref.read(appStateProvider.notifier).deleteAccount();
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Account deleted.')),
+        );
+      }
+    } catch (error) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not delete account. Try again.')),
+        );
+      }
+    }
+  }
 }
 
 class _RenameDialog extends StatefulWidget {
@@ -881,6 +1066,35 @@ class _StatBox extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _MetaRow extends StatelessWidget {
+  const _MetaRow({required this.icon, required this.label, required this.value});
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.c;
+    return Row(
+      children: [
+        Icon(icon, size: 17, color: c.inkTertiary),
+        const SizedBox(width: 10),
+        Text(label, style: context.ui(13.5, color: c.inkTertiary)),
+        const Spacer(),
+        Flexible(
+          child: Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.ui(14, weight: FontWeight.w600),
+          ),
+        ),
+      ],
     );
   }
 }
