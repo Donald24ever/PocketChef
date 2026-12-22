@@ -10,6 +10,7 @@ import '../data/models/recipe.dart';
 import '../data/models/user.dart';
 import '../data/repositories/auth_repository.dart';
 import '../data/services/local_store.dart';
+import '../data/services/security_service.dart';
 import 'auth_providers.dart';
 import 'cloud_providers.dart';
 import 'security_providers.dart';
@@ -110,7 +111,11 @@ class AppStateNotifier extends AsyncNotifier<AppState> {
     await sp.setBool('onboarded', s.onboarded);
     await sp.setBool('authed', s.authed);
     await sp.setInt('theme', s.theme.index);
-    await LocalStore.instance.writeJson(s.profile.uid, 'profile', s.profile.toJson());
+    await LocalStore.instance.writeJson(
+      s.profile.uid,
+      'profile',
+      s.profile.toJson(),
+    );
     // Legacy flat keys keep the profile readable for installs that predate
     // the uid-namespaced bucket.
     await sp.setString('name', s.profile.name);
@@ -136,7 +141,7 @@ class AppStateNotifier extends AsyncNotifier<AppState> {
   Future<void> completeOnboarding() =>
       _update((s) => s.copyWith(onboarded: true));
 
-  Future<void> signIn(AuthResult result) {
+  Future<void> signIn(AuthResult result) async {
     ref
         .read(securityAuditProvider.notifier)
         .record('Sign-in', '${result.provider} account');
@@ -145,6 +150,11 @@ class AppStateNotifier extends AsyncNotifier<AppState> {
     // replaced by account data once Firestore read-back confirms it.
     final previous = state.value?.profile;
     final carryOver = previous != null && previous.isGuest ? previous : null;
+    if (carryOver != null) {
+      // Preserve the guest's planner, shopping list, saves and scan history
+      // before the uid change makes the account namespace active.
+      await LocalStore.instance.migrateGuestData(result.uid);
+    }
     final profile = UserProfile(
       uid: result.uid,
       name: result.name,
@@ -181,33 +191,40 @@ class AppStateNotifier extends AsyncNotifier<AppState> {
     }
   }
 
-  /// Erases the account end-to-end: local documents, the Firestore profile
-  /// and meta data, then the Firebase account itself. Falls back gracefully
-  /// when any backend step fails so the user is never left signed in to a
-  /// half-deleted session.
+  /// Erases the account end-to-end: Firestore profile/meta data, the Firebase
+  /// Auth account and then local documents. A failure leaves the local session
+  /// intact so the user can retry instead of being told a false success.
   Future<void> deleteAccount() async {
     final current = state.value;
     if (current == null) return;
     final profile = current.profile;
     final uid = profile.uid;
+    final hasCloudAccount = FirebaseBootstrap.isReady && uid.isNotEmpty;
+
+    if (hasCloudAccount) {
+      final cloudDeleted = await ref
+          .read(cloudStoreProvider)
+          .deleteUserData(uid);
+      if (!cloudDeleted) {
+        throw const AuthException(
+          'cloud-delete',
+          'Your cloud data could not be deleted. Check your connection and retry.',
+        );
+      }
+      // Can fail with requires-recent-login. Let the UI show the precise
+      // recovery instruction instead of silently continuing.
+      await ref.read(authRepositoryProvider).deleteAccount(profile.email);
+    }
 
     await LocalStore.instance.clear(uid.isEmpty ? 'guest' : uid);
-    if (uid.isNotEmpty) {
-      await ref.read(cloudStoreProvider).deleteUserData(uid);
-      try {
-        await ref.read(authRepositoryProvider).deleteAccount(profile.email);
-      } catch (_) {
-        // The local and cloud data are gone; the auth record may have been
-        // removed elsewhere or needs a fresh sign-in. Continue to sign out.
-      }
-      ref
-          .read(securityAuditProvider.notifier)
-          .record('Account deleted', 'Profile, saves and plans removed');
-    } else {
-      ref
-          .read(securityAuditProvider.notifier)
-          .record('Account deleted', 'Guest session data cleared');
-    }
+    ref
+        .read(securityAuditProvider.notifier)
+        .record(
+          'Account deleted',
+          hasCloudAccount
+              ? 'Profile, auth record, saves and plans removed'
+              : 'Guest session data cleared',
+        );
     await signOut();
   }
 

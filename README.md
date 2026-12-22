@@ -82,8 +82,59 @@ flutter build apk --release \
   --dart-define=FIREBASE_AUTH_DOMAIN=...
 ```
 
+The same defines apply to iOS (the release workflow passes all of them to both
+platforms):
+
+```sh
+flutter build ios --release --no-codesign \
+  --dart-define=APP_ENV=production \
+  --dart-define=GEMINI_PROXY_URL=https://<worker>.workers.dev \
+  --dart-define=FIREBASE_API_KEY=... \
+  # ...the remaining FIREBASE_* and GOOGLE_WEB_CLIENT_ID defines
+```
+
+CI validates that required production defines are present, rejects non-HTTPS
+proxy URLs, and never passes `GEMINI_API_KEY` to a release build. A generic
+`AIza` binary grep is deliberately not used: the Firebase API key legitimately
+has that prefix. Release artifacts are only produced when signing secrets are
+configured.
+
 `GOOGLE_WEB_CLIENT_ID` is optional — the `google-services` Gradle plugin's
 `default_web_client_id` resource supplies it on Android.
+
+## Upload to Google Play
+
+Once the signed AAB exists, upload it with one command:
+
+```sh
+./bin/upload_to_play
+```
+
+This uploads `build/app/outputs/bundle/release/app-release.aab` to Play's
+`internal` track. Production uploads default to `draft`, and metadata/screenshots
+are not changed unless explicitly requested.
+
+One-time setup:
+
+1. Use Ruby 3.3+ and run `bundle install`. `./bin/upload_to_play` will
+   automatically use a `ruby:3.3` Docker container if the local Ruby is older.
+2. Create a Google Play service account, enable the Google Play Developer API,
+   and grant it release access in Play Console → Users and permissions.
+3. Save its JSON key as `fastlane/play-store-key.json` (gitignored), or export
+   `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`.
+4. Create the app manually in Play Console once; `supply` cannot create apps.
+
+Common variants:
+
+```sh
+./bin/upload_to_play validate_only:true
+./bin/upload_to_play track:closed
+./bin/upload_to_play track:open
+./bin/upload_to_play track:production rollout:0.01
+PLAY_AAB="$HOME/Downloads/app-release.aab" ./bin/upload_to_play
+```
+
+See `fastlane/README.md` for the full service-account and track details.
 
 ## Verify
 

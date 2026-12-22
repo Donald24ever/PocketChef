@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 
@@ -34,13 +36,9 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   Future<AuthResult> signInWithEmail(String email, String password) async {
-    final policy = PasswordPolicy.firstIssueMessage(password, email: email);
-    if (policy != null) {
-      throw const AuthException(
-        AuthException.invalidCredentials,
-        'Email or password is incorrect.',
-      );
-    }
+    // Password policy applies when a password is CREATED, not when an existing
+    // credential is checked. Validating here used to lock out returning users
+    // whose password predates the current rule.
     try {
       final cred = await _auth.signInWithEmailAndPassword(
         email: email.trim(),
@@ -49,6 +47,10 @@ class FirebaseAuthRepository implements AuthRepository {
       return _result(cred.user, 'email');
     } on FirebaseAuthException catch (error) {
       if (error.code == 'user-not-found') {
+        final policy = PasswordPolicy.firstIssueMessage(password, email: email);
+        if (policy != null) {
+          throw AuthException(AuthException.invalidCredentials, policy);
+        }
         final cred = await _auth.createUserWithEmailAndPassword(
           email: email.trim(),
           password: password,
@@ -68,6 +70,13 @@ class FirebaseAuthRepository implements AuthRepository {
   /// across app restarts.
   @override
   Future<AuthResult> signInWithGoogle() async {
+    if (!AppConfig.hasGoogleSignIn) {
+      throw const AuthException(
+        'unsupported',
+        'Google sign-in is not configured for this build. '
+            'Use email, or rebuild with GOOGLE_WEB_CLIENT_ID and Firebase options.',
+      );
+    }
     try {
       final google = await _google();
 
@@ -107,10 +116,16 @@ class FirebaseAuthRepository implements AuthRepository {
       throw _mapGoogle(error);
     } on FirebaseAuthException catch (error) {
       throw _map(error);
-    } catch (error) {
-      throw AuthException(
+    } on SocketException {
+      throw const AuthException(
+        'network',
+        'Google sign-in could not reach the network. Check your connection and retry.',
+      );
+    } catch (_) {
+      // Platform/configuration errors are not necessarily connectivity issues.
+      throw const AuthException(
         'google',
-        'Google sign-in failed. Check your connection and try again.',
+        'Google sign-in could not be completed. Try again or use email.',
       );
     }
   }
@@ -188,7 +203,18 @@ class FirebaseAuthRepository implements AuthRepository {
 
   @override
   Future<void> deleteAccount(String email) async {
-    await _auth.currentUser?.delete();
+    try {
+      await _auth.currentUser?.delete();
+    } on FirebaseAuthException catch (error) {
+      if (error.code == 'requires-recent-login') {
+        throw const AuthException(
+          AuthException.requiresRecentLogin,
+          'For your security, sign in again and retry deleting your account.',
+        );
+      }
+      if (error.code == 'user-not-found') return;
+      throw _map(error);
+    }
   }
 
   @override
@@ -213,10 +239,9 @@ class FirebaseAuthRepository implements AuthRepository {
     var user = _auth.currentUser;
     if (user == null) {
       try {
-        user = await _auth
-            .authStateChanges()
-            .first
-            .timeout(const Duration(milliseconds: 1500));
+        user = await _auth.authStateChanges().first.timeout(
+          const Duration(milliseconds: 1500),
+        );
       } catch (_) {
         return null;
       }

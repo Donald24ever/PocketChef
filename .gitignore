@@ -54,6 +54,13 @@ app.*.map.json
 
 # Local build secrets (never commit)
 configs/local.json
+.env
+.env.*
+!.env.example
+
+# Google Play service-account keys for fastlane supply
+/fastlane/play-store-key.json
+/fastlane/*-service-account.json
 
 # Firebase config (contains API keys; regenerate with `firebase apps:sdkconfig`)
 google-services.json
@@ -62,3 +69,6 @@ GoogleService-Info.plist
 # Build artifacts
 *.apk
 *.aab
+
+# Bundler gems installed locally by `bundle install`
+/vendor/bundle

@@ -9,6 +9,7 @@ import '../../core/widgets/buttons.dart';
 import '../../core/widgets/misc.dart';
 import '../../data/models/recipe.dart';
 import '../../data/models/user.dart';
+import '../../data/services/security_service.dart';
 import '../../state/app_state_provider.dart';
 import '../../state/domain_providers.dart';
 
@@ -98,7 +99,10 @@ class ProfileScreen extends ConsumerWidget {
                                 )
                               : Text(
                                   profile.initials,
-                                  style: context.serif(26, color: c.primaryDeep),
+                                  style: context.serif(
+                                    26,
+                                    color: c.primaryDeep,
+                                  ),
                                 ),
                         ),
                         const SizedBox(width: 16),
@@ -409,7 +413,7 @@ class ProfileScreen extends ConsumerWidget {
                       value: scanHistoryCount == 0
                           ? 'No scans yet'
                           : '$scanHistoryCount '
-                              '${scanHistoryCount == 1 ? 'scan' : 'scans'}',
+                                '${scanHistoryCount == 1 ? 'scan' : 'scans'}',
                       onTap: () {
                         Haptics.light();
                         context.push('/scan-history');
@@ -920,12 +924,25 @@ class ProfileScreen extends ConsumerWidget {
     try {
       final result = await ref.read(authRepositoryProvider).signInWithGoogle();
       await ref.read(appStateProvider.notifier).signIn(result);
-    } catch (_) {
-      // Sign-out already redirected to /welcome; nothing else to do.
+    } catch (error) {
+      // A cancelled picker is expected; any other failure deserves an
+      // explanation rather than silently leaving the cook signed out.
+      if (!context.mounted ||
+          error is AuthException && error.code == 'google-canceled') {
+        return;
+      }
+      final message = error is AuthException
+          ? error.message
+          : 'Could not switch accounts. Sign in again to continue.';
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
-  Future<void> _confirmDeleteAccount(BuildContext context, WidgetRef ref) async {
+  Future<void> _confirmDeleteAccount(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
     Haptics.medium();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -959,15 +976,16 @@ class ProfileScreen extends ConsumerWidget {
     try {
       await ref.read(appStateProvider.notifier).deleteAccount();
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Account deleted.')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Account deleted.')));
       }
     } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not delete account. Try again.')),
-        );
+        final message = error is AuthException
+            ? error.message
+            : 'Could not delete account. Try again.';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }
@@ -1071,7 +1089,11 @@ class _StatBox extends StatelessWidget {
 }
 
 class _MetaRow extends StatelessWidget {
-  const _MetaRow({required this.icon, required this.label, required this.value});
+  const _MetaRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
 
   final IconData icon;
   final String label;

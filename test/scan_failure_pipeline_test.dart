@@ -21,8 +21,13 @@ class _ScriptedService implements AiService {
   final IngredientDetections? _result;
   final Object? _error;
 
+  int calls = 0;
+  List<ScanImage>? lastImages;
+
   @override
   Future<IngredientDetections> detectIngredients(List<ScanImage> images) async {
+    calls++;
+    lastImages = images;
     final error = _error;
     if (error != null) throw error;
     return _result!;
@@ -50,11 +55,36 @@ void main() {
       overrides: [aiServiceProvider.overrideWithValue(service)],
     );
     addTearDown(container.dispose);
-    await container.read(scanProvider.notifier).addAndAnalyze(
-      ScanImage(bytes: Uint8List.fromList(const [1, 2, 3, 4]), seed: 1),
-    );
+    await container
+        .read(scanProvider.notifier)
+        .addAndAnalyze(
+          ScanImage(bytes: Uint8List.fromList(const [1, 2, 3, 4]), seed: 1),
+        );
     return container.read(scanProvider);
   }
+
+  test('a photo batch is analysed once, not once per photo', () async {
+    final service = _ScriptedService.returning(
+      const IngredientDetections(
+        ingredients: [
+          DetectedIngredient(name: 'egg', confidence: 0.95, sourceSeed: 1),
+        ],
+      ),
+    );
+    final container = ProviderContainer(
+      overrides: [aiServiceProvider.overrideWithValue(service)],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(scanProvider.notifier).addAndAnalyzeMany([
+      ScanImage(bytes: Uint8List.fromList(const [1, 2, 3, 4]), seed: 1),
+      ScanImage(bytes: Uint8List.fromList(const [5, 6, 7, 8]), seed: 2),
+    ]);
+
+    expect(service.calls, 1);
+    expect(service.lastImages, hasLength(2));
+    expect(container.read(scanProvider).images, hasLength(2));
+  });
 
   test('an offline rejection shows the connectivity message', () async {
     final session = await run(
@@ -107,10 +137,15 @@ void main() {
 
   for (final (kind, issue, snippet) in [
     (GeminiFailureKind.server, ScanIssue.apiUnavailable, 'temporarily'),
-    (GeminiFailureKind.invalidResponse, ScanIssue.apiUnavailable, 'temporarily'),
+    (
+      GeminiFailureKind.invalidResponse,
+      ScanIssue.apiUnavailable,
+      'temporarily',
+    ),
     (GeminiFailureKind.rateLimited, ScanIssue.rateLimited, 'busy'),
     (GeminiFailureKind.auth, ScanIssue.authenticationFailed, 'not set up'),
     (GeminiFailureKind.badRequest, ScanIssue.photoInvalid, 'could not be'),
+    (GeminiFailureKind.payloadTooLarge, ScanIssue.photoTooLarge, 'too large'),
   ]) {
     test('Gemini ${kind.name} maps to ${issue.name}', () async {
       final session = await run(

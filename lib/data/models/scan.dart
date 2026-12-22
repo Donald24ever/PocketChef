@@ -30,16 +30,14 @@ extension ScanIssueCopy on ScanIssue {
       'The camera could not take the photo. Please try again.',
     ScanIssue.photoInvalid =>
       'This photo could not be processed. Please try taking another photo.',
-    ScanIssue.photoTooLarge =>
-      'Photo is too large to process. Take a closer photo or pick a smaller one.',
+    ScanIssue.photoTooLarge => 'Photo is too large to process. Take a closer photo or pick a smaller one.',
     ScanIssue.lowImageQuality =>
       'Image quality is too low. Please retake the photo.',
     ScanIssue.noFoodIngredients =>
       'No cooking ingredients were detected in this photo.',
     ScanIssue.networkUnavailable =>
       'No internet connection detected. Check your connection and try again.',
-    ScanIssue.apiUnavailable =>
-      'Ingredient detection service is temporarily unavailable. Please try again.',
+    ScanIssue.apiUnavailable => 'Ingredient detection service is temporarily unavailable. Please try again.',
     ScanIssue.rateLimited =>
       'Ingredient detection is busy right now. Try again in a moment.',
     ScanIssue.authenticationFailed =>
@@ -118,6 +116,23 @@ class NormalizedBox {
   int get hashCode => Object.hash(left, top, right, bottom);
 }
 
+/// Collision-free identities for real photos.
+///
+/// [ScanImage.seed] doubles as the demo scene selector in `DemoAiService` and
+/// as the photo identity used by `removeImage`, overlay matching and detection
+/// source mapping. Real photos must never reuse a small demo seed or wrap around
+/// modulo a small number, or removing one photo can remove or relabel another.
+abstract final class ScanImageId {
+  static int _last = 0;
+
+  /// A strictly increasing positive id, unique within this process.
+  static int next() {
+    final now = DateTime.now().microsecondsSinceEpoch;
+    _last = now > _last ? now : _last + 1;
+    return _last;
+  }
+}
+
 class ScanImage {
   const ScanImage({this.bytes, required this.seed, this.label = ''});
 
@@ -193,8 +208,9 @@ class ScanSession {
     return ScanSession(
       images: images ?? this.images,
       detected: detected ?? this.detected,
-      lowConfidence:
-          clearLowConfidence ? const [] : (lowConfidence ?? this.lowConfidence),
+      lowConfidence: clearLowConfidence
+          ? const []
+          : (lowConfidence ?? this.lowConfidence),
       phase: phase ?? this.phase,
       issue: issue ?? this.issue,
       error: clearError ? null : (error ?? this.error),

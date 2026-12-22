@@ -143,16 +143,14 @@ class _IngredientsReviewScreenState
       final picked = await ImagePicker().pickMultiImage();
       if (picked.isEmpty) return;
       final notifier = ref.read(scanProvider.notifier);
+      final batch = <ScanImage>[];
       for (var i = 0; i < picked.length; i++) {
         final bytes = await picked[i].readAsBytes();
-        await notifier.addAndAnalyze(
-          ScanImage(
-            bytes: bytes,
-            seed: (DateTime.now().millisecondsSinceEpoch + i * 613) % 10007,
-            label: 'Library',
-          ),
+        batch.add(
+          ScanImage(bytes: bytes, seed: ScanImageId.next(), label: 'Library'),
         );
       }
+      await notifier.addAndAnalyzeMany(batch);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -194,7 +192,11 @@ class _IngredientsReviewScreenState
           ),
         ),
         body: Center(
-          child: NoIngredientsView(onScan: () => context.push('/scan')),
+          child: NoIngredientsView(
+            onScan: () => context.push('/scan'),
+            onAddManual: (name) =>
+                ref.read(scanProvider.notifier).addManual(name),
+          ),
         ),
       );
     }
@@ -388,10 +390,7 @@ class _IngredientsReviewScreenState
                             ],
                           )
                           .animate()
-                          .fadeIn(
-                            duration: 300.ms,
-                            curve: Curves.easeOut,
-                          )
+                          .fadeIn(duration: 300.ms, curve: Curves.easeOut)
                           .slideY(
                             begin: 0.25,
                             end: 0,
@@ -457,9 +456,9 @@ class _IngredientsReviewScreenState
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'We also spotted something we weren\'t sure '
-                                'about (${session.lowConfidence.join(', ')}). '
-                                'Add anything that belongs below.',
+                                'The model made unsure guesses that were not '
+                                'confirmed (${session.lowConfidence.join(', ')}). '
+                                'Only add them if you can actually see them.',
                                 style: context.ui(
                                   13,
                                   color: c.inkSecondary,
@@ -615,7 +614,10 @@ class _SelectionCard extends StatelessWidget {
               Container(
                 width: 10,
                 height: 10,
-                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: accent,
+                  shape: BoxShape.circle,
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -661,48 +663,105 @@ class _SelectionCard extends StatelessWidget {
   }
 }
 
-class NoIngredientsView extends StatelessWidget {
-  const NoIngredientsView({super.key, required this.onScan});
+class NoIngredientsView extends StatefulWidget {
+  const NoIngredientsView({
+    super.key,
+    required this.onScan,
+    required this.onAddManual,
+  });
 
   final VoidCallback onScan;
+  final ValueChanged<String> onAddManual;
+
+  @override
+  State<NoIngredientsView> createState() => _NoIngredientsViewState();
+}
+
+class _NoIngredientsViewState extends State<NoIngredientsView> {
+  final _manual = TextEditingController();
+
+  @override
+  void dispose() {
+    _manual.dispose();
+    super.dispose();
+  }
+
+  void _add() {
+    final value = _manual.text.trim();
+    if (value.isEmpty) return;
+    widget.onAddManual(value);
+    _manual.clear();
+    Haptics.light();
+  }
 
   @override
   Widget build(BuildContext context) {
     final c = context.c;
     return Padding(
       padding: EdgeInsets.all(context.hPad),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 88,
-            height: 88,
-            decoration: BoxDecoration(
-              color: c.oliveSoft,
-              shape: BoxShape.circle,
-            ),
-            child: Icon(Icons.search_off_rounded, size: 38, color: c.olive),
+      child: Center(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 88,
+                height: 88,
+                decoration: BoxDecoration(
+                  color: c.oliveSoft,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(Icons.search_off_rounded, size: 38, color: c.olive),
+              ),
+              const SizedBox(height: 22),
+              Text('No cooking ingredients detected', style: context.serif(22)),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 300),
+                child: Text(
+                  'Try scanning your fridge, cupboard, worktop, or ingredients '
+                  'directly — with good light and no blur.',
+                  textAlign: TextAlign.center,
+                  style: context.ui(15, color: c.inkSecondary, height: 1.5),
+                ),
+              ),
+              const SizedBox(height: 24),
+              PrimaryButton(
+                label: 'Scan again',
+                expanded: false,
+                icon: Icons.camera_alt_rounded,
+                onTap: widget.onScan,
+              ),
+              const SizedBox(height: 20),
+              Text(
+                'Or add an ingredient yourself',
+                style: context.ui(13, color: c.inkSecondary),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: AppTextField(
+                        controller: _manual,
+                        hint: 'e.g. onions',
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => _add(),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton.filledTonal(
+                      onPressed: _add,
+                      icon: const Icon(Icons.add_rounded),
+                      tooltip: 'Add ingredient',
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 22),
-          Text('No cooking ingredients detected', style: context.serif(22)),
-          const SizedBox(height: 10),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 300),
-            child: Text(
-              'Try scanning your fridge, cupboard, worktop, or ingredients '
-              'directly — with good light and no blur.',
-              textAlign: TextAlign.center,
-              style: context.ui(15, color: c.inkSecondary, height: 1.5),
-            ),
-          ),
-          const SizedBox(height: 24),
-          PrimaryButton(
-            label: 'Scan again',
-            expanded: false,
-            icon: Icons.camera_alt_rounded,
-            onTap: onScan,
-          ),
-        ],
+        ),
       ),
     );
   }

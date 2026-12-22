@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+ruby_ok() {
+  ruby -e 'exit(Gem::Version.new(RUBY_VERSION) >= Gem::Version.new("3.3.0") ? 0 : 1)' 2>/dev/null
+}
+
+if ruby_ok; then
+  exec bundle exec fastlane android upload_play "$@"
+fi
+
+# macOS system Ruby is too old for current Fastlane and its C extensions often
+# fail against newer Xcode SDKs. Docker gives us a clean, reproducible Ruby.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  exec docker run --rm -i \
+    -v "$ROOT:/workspace" \
+    -w /workspace \
+    -e GOOGLE_PLAY_JSON_KEY_FILE \
+    -e GOOGLE_PLAY_SERVICE_ACCOUNT_JSON \
+    -e PLAY_AAB \
+    -e PLAY_TRACK \
+    -e PLAY_ROLLOUT \
+    -e PLAY_RELEASE_STATUS \
+    -e PLAY_VALIDATE_ONLY \
+    -e PLAY_UPLOAD_METADATA \
+    -e PLAY_METADATA_PATH \
+    ruby:3.3 \
+    bash -c 'bundle install && bundle exec fastlane android upload_play "$@"' \
+    upload_to_play "$@"
+fi
+
+echo "Fastlane requires Ruby >= 3.3. Current: $(ruby -v 2>/dev/null || echo 'not found')" >&2
+echo "Install Ruby 3.3 (rbenv/asdf/Homebrew) or start Docker Desktop, then rerun." >&2
+exit 1

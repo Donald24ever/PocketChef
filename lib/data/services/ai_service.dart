@@ -35,8 +35,7 @@ class RecipeMatch {
 
   /// The share of the dish the scan covers (0 → 1). This is the headline
   /// number: the higher it is, the less the shopper still has to buy.
-  double get matchRatio =>
-      considered == 0 ? 0 : matched.length / considered;
+  double get matchRatio => considered == 0 ? 0 : matched.length / considered;
 
   /// [matchRatio] as a whole percentage, e.g. 67.
   int get matchPercent => (matchRatio * 100).round();
@@ -49,8 +48,7 @@ class RecipeMatch {
 
   /// Whether the overlap is strong enough to show this dish at all.
   bool get isRelevant =>
-      matched.length >= kMinMatchedIngredients ||
-      matchRatio >= kMinRecipeMatch;
+      matched.length >= kMinMatchedIngredients || matchRatio >= kMinRecipeMatch;
 }
 
 /// Ranks suggestions the way a hungry cook reads them — best match first:
@@ -192,9 +190,7 @@ class DemoAiService implements AiService {
   }
 
   @override
-  Future<IngredientDetections> detectIngredients(
-    List<ScanImage> images,
-  ) async {
+  Future<IngredientDetections> detectIngredients(List<ScanImage> images) async {
     await Future<void>.delayed(const Duration(milliseconds: 2100));
 
     // The demo pipeline has no pixels to read: it replays a named scene from
@@ -310,10 +306,7 @@ class DemoAiService implements AiService {
     'Ofada rice': {'ofada', 'local rice'},
   };
 
-  bool _have(
-    String ingredient,
-    Set<String> available,
-  ) {
+  bool _have(String ingredient, Set<String> available) {
     final name = ingredient.toLowerCase();
     if (available.contains(name)) return true;
     final aliases = _aliases[ingredient];
@@ -330,14 +323,19 @@ class DemoAiService implements AiService {
     final matches = <RecipeMatch>[];
     for (final recipe in pool) {
       if (!diets.every(recipe.diets.contains)) continue;
-      final allowed = recipe.ingredients.where(
-        (i) => !blocked.contains(i.name.toLowerCase()),
+      // Never suggest a recipe that contains an allergen. Hiding the allergen
+      // line but keeping the dish would be unsafe.
+      final containsAllergen = recipe.ingredients.any(
+        (ingredient) => blocked.any(
+          (allergen) => ingredient.name.toLowerCase().contains(allergen),
+        ),
       );
-      final matched = allowed
+      if (containsAllergen) continue;
+      final matched = recipe.ingredients
           .where((i) => _have(i.name, available))
           .map((i) => i.name)
           .toList();
-      final missing = allowed
+      final missing = recipe.ingredients
           .where((i) => !_have(i.name, available))
           .map((i) => i.name)
           .toList();
@@ -345,7 +343,7 @@ class DemoAiService implements AiService {
         recipe: recipe,
         matched: matched,
         missing: missing,
-        reason: _reason(matched.length, matched.length + missing.length),
+        reason: _reason(matched.length, missing.length + matched.length),
       );
       if (!match.isRelevant) continue;
       matches.add(match);
@@ -360,8 +358,11 @@ class DemoAiService implements AiService {
     required List<String> allergies,
   }) async {
     await Future<void>.delayed(const Duration(milliseconds: 1500));
-    final available = ingredients.map((e) => e.toLowerCase()).toSet();
-    final blocked = allergies.map((e) => e.toLowerCase()).toSet();
+    final available = ingredients.map((e) => e.toLowerCase().trim()).toSet();
+    final blocked = allergies
+        .map((e) => e.toLowerCase().trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
 
     final matches = _matchRecipes(
       pool: kCatalog,

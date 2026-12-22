@@ -26,8 +26,7 @@ class LocalStore {
   static String namespace(String uid) =>
       uid.trim().isEmpty ? 'guest' : uid.trim();
 
-  String keyFor(String uid, String document) =>
-      'u.${namespace(uid)}.$document';
+  String keyFor(String uid, String document) => 'u.${namespace(uid)}.$document';
 
   Future<void> writeJson(String uid, String document, Object? value) async {
     final sp = await SharedPreferences.getInstance();
@@ -55,6 +54,29 @@ class LocalStore {
     final sp = await SharedPreferences.getInstance();
     for (final document in userDocuments) {
       await sp.remove(keyFor(uid, document));
+    }
+  }
+
+  /// Carries a guest's saved data into a newly signed-in account.
+  ///
+  /// The guest profile itself is deliberately skipped: the authenticated
+  /// profile comes from the identity provider. Existing account documents are
+  /// never overwritten, so returning users keep their own saves.
+  Future<void> migrateGuestData(String toUid) async {
+    const from = 'guest';
+    final target = namespace(toUid);
+    if (target == from) return;
+
+    final sp = await SharedPreferences.getInstance();
+    for (final document in userDocuments) {
+      if (document == 'profile') continue;
+      final source = keyFor(from, document);
+      final destination = keyFor(toUid, document);
+      if (sp.containsKey(destination)) continue;
+      final value = sp.getString(source);
+      if (value != null && value.isNotEmpty) {
+        await sp.setString(destination, value);
+      }
     }
   }
 }

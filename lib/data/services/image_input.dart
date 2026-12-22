@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -17,6 +19,14 @@ class PreparedImage {
 
   final Uint8List bytes;
   final String mimeType;
+  final int width;
+  final int height;
+}
+
+class _ResizedImage {
+  const _ResizedImage(this.bytes, this.width, this.height);
+
+  final Uint8List bytes;
   final int width;
   final int height;
 }
@@ -47,7 +57,6 @@ class ImageInputValidator {
   /// processed at all.
   Future<(PreparedImage?, ScanIssue?)> prepare(Uint8List bytes) async {
     if (bytes.isEmpty) return (null, ScanIssue.photoInvalid);
-    if (bytes.length > maxBytes) return (null, ScanIssue.photoTooLarge);
 
     var payload = bytes;
     var mimeType = _detectMimeType(bytes);
@@ -61,8 +70,19 @@ class ImageInputValidator {
       mimeType = 'image/png';
     }
 
-    final dimensions = await _decodeDimensions(payload);
+    var dimensions = await _decodeDimensions(payload);
     if (dimensions == null) return (null, ScanIssue.photoInvalid);
+
+    // Re-check AFTER transcoding: HEIC→PNG can grow well past the original
+    // size and therefore past the proxy's base64/JSON limit. Shrink instead of
+    // falsely blaming the network with a 413 later.
+    if (payload.length > maxBytes) {
+      final resized = await _shrinkToLimit(payload, dimensions);
+      if (resized == null) return (null, ScanIssue.photoTooLarge);
+      payload = resized.bytes;
+      dimensions = (resized.width, resized.height);
+      mimeType = 'image/png';
+    }
 
     return (
       PreparedImage(
@@ -75,25 +95,76 @@ class ImageInputValidator {
     );
   }
 
+  /// Re-encodes a large photo progressively smaller until it fits [maxBytes].
+  /// Ingredient detection does not need full-resolution pixels; a 2048px
+  /// longest edge is ample and keeps the base64 payload inside the proxy cap.
+  Future<_ResizedImage?> _shrinkToLimit(
+    Uint8List bytes,
+    (int, int) dimensions,
+  ) async {
+    for (final limit in [2048, 512, 128, 1]) {
+      final scale = math.min(
+        1.0,
+        limit / math.max(dimensions.$1, dimensions.$2),
+      );
+      final width = math.max(1, (dimensions.$1 * scale).round());
+      final height = math.max(1, (dimensions.$2 * scale).round());
+      final resized = await _resize(bytes, width, height);
+      if (resized == null) continue;
+      if (resized.length <= maxBytes) {
+        return _ResizedImage(resized, width, height);
+      }
+    }
+    return null;
+  }
+
+  Future<Uint8List?> _resize(Uint8List bytes, int width, int height) async {
+    try {
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: width,
+        targetHeight: height,
+      );
+      try {
+        final frame = await codec.getNextFrame();
+        final byteData = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        frame.image.dispose();
+        return byteData?.buffer.asUint8List();
+      } finally {
+        codec.dispose();
+      }
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Magic-byte sniffing. Returns `null` when the format is unknown.
   String? _detectMimeType(Uint8List bytes) {
     if (bytes.length < 16) return null;
 
     if (bytes[0] == 0xFF && bytes[1] == 0xD8) return 'image/jpeg';
-    if (bytes[0] == 0x89 && bytes[1] == 0x50 &&
-        bytes[2] == 0x4E && bytes[3] == 0x47) {
+    if (bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
       return 'image/png';
     }
     if (bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46) {
       return 'image/gif';
     }
-    if (bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 &&
+    if (bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
         bytes[3] == 0x46) {
       // RIFF — could be WEBP (or WAV; a WAV will simply fail to decode next).
       final fourCc = String.fromCharCodes(bytes.sublist(8, 12));
       if (fourCc == 'WEBP') return 'image/webp';
     }
-    if (bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 &&
+    if (bytes[4] == 0x66 &&
+        bytes[5] == 0x74 &&
+        bytes[6] == 0x79 &&
         bytes[7] == 0x70) {
       // ISO BMFF container — HEIC/HEIF family.
       final brand = String.fromCharCodes(bytes.sublist(8, 12));
@@ -128,11 +199,7 @@ class ImageInputValidator {
   /// returns `null` when it is corrupt/unreadable.
   Future<(int, int)?> _decodeDimensions(Uint8List bytes) async {
     try {
-      final codec = await ui.instantiateImageCodec(
-        bytes,
-        targetWidth: 8,
-        targetHeight: 8,
-      );
+      final codec = await ui.instantiateImageCodec(bytes);
       try {
         final frame = await codec.getNextFrame();
         final size = (frame.image.width, frame.image.height);

@@ -54,10 +54,42 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
-      # Optional release signing. When ANDROID_KEYSTORE_BASE64 is set, the APK/AAB
-      # are signed with your personal keystore, so future builds update in place.
-      # Without it, android/app/build.gradle.kts falls back to the debug keystore
-      # (installable, but CI generates a different debug key each run).
+      - name: Validate release configuration
+        env:
+          GEMINI_PROXY_URL: ${{ secrets.GEMINI_PROXY_URL }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
+          FIREBASE_AUTH_DOMAIN: ${{ secrets.FIREBASE_AUTH_DOMAIN }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          missing=0
+          for name in \
+            GEMINI_PROXY_URL FIREBASE_API_KEY FIREBASE_PROJECT_ID \
+            FIREBASE_APP_ID FIREBASE_MESSAGING_SENDER_ID \
+            FIREBASE_STORAGE_BUCKET FIREBASE_AUTH_DOMAIN GOOGLE_WEB_CLIENT_ID
+          do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required release secret: $name"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+          case "$GEMINI_PROXY_URL" in
+            https://*) ;;
+            *) echo "::error::GEMINI_PROXY_URL must be an HTTPS URL"; exit 1 ;;
+          esac
+
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ "${{ env.HAS_KEYSTORE }}" != "true" ]; then
+            echo "::error::Android signing secrets are required for release builds."
+            exit 1
+          fi
+
+      # Release artifacts are only produced when the upload keystore is available.
+      # The Gradle debug-signing fallback must never reach a Play Console upload.
       #
       #   base64 -i upload-keystore.jks | pbcopy   # macOS
       # Required secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
@@ -77,6 +109,7 @@ jobs:
           EOF
 
       - name: Build Release APK
+        if: env.HAS_KEYSTORE == 'true'
         run: |
           flutter build apk --release \
             --dart-define=APP_ENV=production \
@@ -90,6 +123,7 @@ jobs:
             --dart-define=GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID }}
 
       - name: Build Release App Bundle
+        if: env.HAS_KEYSTORE == 'true'
         run: |
           flutter build appbundle --release \
             --dart-define=APP_ENV=production \
@@ -103,12 +137,14 @@ jobs:
             --dart-define=GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID }}
 
       - name: Upload APK
+        if: env.HAS_KEYSTORE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
 
       - name: Upload AAB
+        if: env.HAS_KEYSTORE == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: app-release-aab
@@ -131,5 +167,44 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Validate release configuration
+        env:
+          GEMINI_PROXY_URL: ${{ secrets.GEMINI_PROXY_URL }}
+          FIREBASE_API_KEY: ${{ secrets.FIREBASE_API_KEY }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
+          FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.FIREBASE_MESSAGING_SENDER_ID }}
+          FIREBASE_STORAGE_BUCKET: ${{ secrets.FIREBASE_STORAGE_BUCKET }}
+          FIREBASE_AUTH_DOMAIN: ${{ secrets.FIREBASE_AUTH_DOMAIN }}
+          GOOGLE_WEB_CLIENT_ID: ${{ secrets.GOOGLE_WEB_CLIENT_ID }}
+        run: |
+          missing=0
+          for name in \
+            GEMINI_PROXY_URL FIREBASE_API_KEY FIREBASE_PROJECT_ID \
+            FIREBASE_APP_ID FIREBASE_MESSAGING_SENDER_ID \
+            FIREBASE_STORAGE_BUCKET FIREBASE_AUTH_DOMAIN GOOGLE_WEB_CLIENT_ID
+          do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required release secret: $name"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+          case "$GEMINI_PROXY_URL" in
+            https://*) ;;
+            *) echo "::error::GEMINI_PROXY_URL must be an HTTPS URL"; exit 1 ;;
+          esac
+
       - name: Build iOS Release
-        run: flutter build ios --release --no-codesign
+        run: |
+          flutter build ios --release --no-codesign \
+            --dart-define=APP_ENV=production \
+            --dart-define=GEMINI_PROXY_URL=${{ secrets.GEMINI_PROXY_URL }} \
+            --dart-define=FIREBASE_API_KEY=${{ secrets.FIREBASE_API_KEY }} \
+            --dart-define=FIREBASE_PROJECT_ID=${{ secrets.FIREBASE_PROJECT_ID }} \
+            --dart-define=FIREBASE_APP_ID=${{ secrets.FIREBASE_APP_ID }} \
+            --dart-define=FIREBASE_MESSAGING_SENDER_ID=${{ secrets.FIREBASE_MESSAGING_SENDER_ID }} \
+            --dart-define=FIREBASE_STORAGE_BUCKET=${{ secrets.FIREBASE_STORAGE_BUCKET }} \
+            --dart-define=FIREBASE_AUTH_DOMAIN=${{ secrets.FIREBASE_AUTH_DOMAIN }} \
+            --dart-define=GOOGLE_WEB_CLIENT_ID=${{ secrets.GOOGLE_WEB_CLIENT_ID }}

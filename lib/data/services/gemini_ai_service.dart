@@ -41,10 +41,13 @@ class GeminiAiService implements AiService {
   final ImageInputValidator _input;
   final ConnectivityProbe _connectivity;
 
+  /// One text part plus one image part per photo fits the proxy's 20-part
+  /// validation cap. Keeping batches small also keeps the base64 body well
+  /// under the backend size limit.
+  static const int maxRemoteImagesPerScan = 19;
+
   @override
-  Future<IngredientDetections> detectIngredients(
-    List<ScanImage> images,
-  ) async {
+  Future<IngredientDetections> detectIngredients(List<ScanImage> images) async {
     final hasRealPhotos = images.any((image) => image.hasBytes);
     if (!hasRealPhotos) return _matcher.detectIngredients(images);
 
@@ -53,53 +56,86 @@ class GeminiAiService implements AiService {
     // probe can only tell whether an interface exists, not whether the service
     // is actually reachable.
     if (!await _connectivity.isOnline) {
-      return const IngredientDetections(rejection: ScanIssue.networkUnavailable);
+      return const IngredientDetections(
+        rejection: ScanIssue.networkUnavailable,
+      );
     }
 
     final accepted = <String, DetectedIngredient>{};
     final rejected = <String, DetectedIngredient>{};
-    var usedRemote = false;
+    final usable = <({PreparedImage image, int seed})>[];
+    ScanIssue? skippedRejection;
+    var skippedQuality = false;
 
     for (final image in images) {
       if (!image.hasBytes) continue;
 
+      // A multi-photo scan is only as useful as its usable photos. Skip a
+      // corrupt/blurry frame instead of throwing away the good photos in the
+      // same batch; remember the first problem so an all-bad batch still gets
+      // an honest reason.
       final (prepared, failure) = await _input.prepare(image.bytes!);
       if (failure != null) {
-        return IngredientDetections(rejection: failure);
+        skippedRejection ??= failure;
+        continue;
       }
 
       final report = await _quality.analyze(prepared!.bytes);
       if (!report.isAcceptable) {
+        skippedQuality = true;
+        continue;
+      }
+
+      if (usable.length < maxRemoteImagesPerScan) {
+        usable.add((image: prepared, seed: image.seed));
+      }
+    }
+
+    if (usable.isEmpty) {
+      // Every real photo was rejected, so there is nothing for the remote
+      // detector to work with. Report the first concrete reason rather than
+      // falling back to a fabricated demo result.
+      if (skippedRejection != null) {
+        return IngredientDetections(rejection: skippedRejection);
+      }
+      if (skippedQuality) {
         return const IngredientDetections(
           qualityError: 'Image quality is too low for ingredient detection.',
         );
       }
+      return _matcher.detectIngredients(images);
+    }
 
-      usedRemote = true;
-      final detections = await _client.detectIngredients(
-        imageBytes: prepared.bytes,
-        mimeType: prepared.mimeType,
+    // ONE call for the whole batch. A failed fourth photo can no longer throw
+    // away the results from the first three or burn four proxy quota slots.
+    final detections = await _client.detectIngredientsBatch(
+      images: [
+        for (final entry in usable)
+          (bytes: entry.image.bytes, mimeType: entry.image.mimeType),
+      ],
+    );
+    for (final detection in detections) {
+      final rawIndex = detection.imageIndex - 1;
+      final source = rawIndex >= 0 && rawIndex < usable.length
+          ? usable[rawIndex]
+          : usable.first;
+      final ingredient = DetectedIngredient(
+        name: detection.name.trim().toLowerCase(),
+        confidence: detection.confidence,
+        sourceSeed: source.seed,
+        box: detection.box,
       );
-      for (final detection in detections) {
-        final ingredient = DetectedIngredient(
-          name: detection.name.trim().toLowerCase(),
-          confidence: detection.confidence,
-          sourceSeed: image.seed,
-          box: detection.box,
-        );
-        if (ingredient.confidence >= kMinIngredientConfidence) {
-          final key = ingredient.name;
-          final existing = accepted[key];
-          if (existing == null || ingredient.confidence > existing.confidence) {
-            accepted[key] = ingredient;
-          }
-        } else {
-          rejected.putIfAbsent(ingredient.name, () => ingredient);
+      if (ingredient.confidence >= kMinIngredientConfidence) {
+        final key = ingredient.name;
+        final existing = accepted[key];
+        if (existing == null || ingredient.confidence > existing.confidence) {
+          accepted[key] = ingredient;
         }
+      } else {
+        rejected.putIfAbsent(ingredient.name, () => ingredient);
       }
     }
 
-    if (!usedRemote) return _matcher.detectIngredients(images);
     rejected.removeWhere((key, _) => accepted.containsKey(key));
     return IngredientDetections(
       ingredients: accepted.values.toList(growable: false),

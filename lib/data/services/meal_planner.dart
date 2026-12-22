@@ -37,7 +37,9 @@ class MealPlanner {
     Random? random,
   }) {
     final rng = random ?? Random();
-    final safe = pool.where((r) => _satisfies(r, prefs)).toList(growable: false);
+    final safe = pool
+        .where((r) => _satisfies(r, prefs))
+        .toList(growable: false);
     if (safe.isEmpty || freeDays.isEmpty) return const [];
 
     final pantry = prefs.availableIngredients
@@ -51,17 +53,20 @@ class MealPlanner {
     bool acceptsVariety(Recipe r) => !avoidRecipeIds.contains(r.id);
 
     var candidates = safe
-        .where((r) =>
-            acceptsTime(r) &&
-            acceptsCuisine(r) &&
-            acceptsBudget(r) &&
-            acceptsVariety(r))
+        .where(
+          (r) =>
+              acceptsTime(r) &&
+              acceptsCuisine(r) &&
+              acceptsBudget(r) &&
+              acceptsVariety(r),
+        )
         .toList(growable: false);
 
     if (candidates.length < prefs.slotCount(freeDays)) {
       candidates = safe
-          .where((r) =>
-              acceptsTime(r) && acceptsCuisine(r) && acceptsVariety(r))
+          .where(
+            (r) => acceptsTime(r) && acceptsCuisine(r) && acceptsVariety(r),
+          )
           .toList(growable: false);
     }
     if (candidates.length < prefs.slotCount(freeDays)) {
@@ -77,10 +82,16 @@ class MealPlanner {
     }
     if (candidates.isEmpty) candidates = safe;
 
-    final ranked = [...candidates]..sort(
-        (a, b) => _score(b, prefs, pantry, ceiling, rng)
-            .compareTo(_score(a, prefs, pantry, ceiling, rng)),
-      );
+    // Score once per candidate: jitter inside a sort comparator would be
+    // non-transitive and make ranking unstable.
+    final scored = <({Recipe recipe, double score})>[
+      for (final candidate in candidates)
+        (
+          recipe: candidate,
+          score: _score(candidate, prefs, pantry, ceiling, rng),
+        ),
+    ]..sort((a, b) => b.score.compareTo(a.score));
+    final ranked = [for (final entry in scored) entry.recipe];
 
     final picks = <PlanPick>[];
     final usedIds = <String>{};
@@ -103,9 +114,7 @@ class MealPlanner {
           cursor = (cursor + 1) % ranked.length;
         }
         usedIds.add(pick.id);
-        picks.add(
-          PlanPick(day: day, mealType: mealTypes[m], recipe: pick),
-        );
+        picks.add(PlanPick(day: day, mealType: mealTypes[m], recipe: pick));
       }
     }
     return picks;

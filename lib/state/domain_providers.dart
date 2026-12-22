@@ -31,7 +31,8 @@ export 'auth_providers.dart';
 /// namespaced under this value, so switching accounts reloads that user's
 /// planner, shopping list, favourites and generated recipes.
 final userScopeProvider = Provider<String>(
-  (ref) => ref.watch(appStateProvider.select((s) => s.value?.profile.uid ?? '')),
+  (ref) =>
+      ref.watch(appStateProvider.select((s) => s.value?.profile.uid ?? '')),
 );
 
 /// Writes one user's data to disk (SharedPreferences) and mirrors it to
@@ -63,13 +64,19 @@ class UserPersistence {
   }
 
   void favorites(Set<String> recipeIds, List<RecipeCollection> collections) {
+    // Resolve everything that touches [ref] synchronously. The write itself
+    // outlives the tap and may finish after this provider has been disposed
+    // (a test container, a hot restart or a route change), and a disposed Ref
+    // must never be read from an async continuation.
     final uid = _uid;
+    final cloud = _ref.read(cloudStoreProvider);
     _guard(() async {
       await LocalStore.instance.writeJson(uid, 'favorites', {
         'recipeIds': recipeIds.toList(growable: false),
-        'collections': collections.map((c) => c.toJson()).toList(growable: false),
+        'collections': collections
+            .map((c) => c.toJson())
+            .toList(growable: false),
       });
-      final cloud = _ref.read(cloudStoreProvider);
       await cloud.saveFavorites(recipeIds);
       await cloud.saveCollections(collections);
     });
@@ -77,61 +84,66 @@ class UserPersistence {
 
   void planner(List<PlannedMeal> meals) {
     final uid = _uid;
+    final cloud = _ref.read(cloudStoreProvider);
     _guard(() async {
       await LocalStore.instance.writeJson(
         uid,
         'planner',
         meals.map((m) => m.toJson()).toList(growable: false),
       );
-      await _ref.read(cloudStoreProvider).savePlanner(meals);
+      await cloud.savePlanner(meals);
     });
   }
 
   void shopping(List<ShoppingItem> items) {
     final uid = _uid;
+    final cloud = _ref.read(cloudStoreProvider);
     _guard(() async {
       await LocalStore.instance.writeJson(
         uid,
         'shopping',
         items.map((i) => i.toJson()).toList(growable: false),
       );
-      await _ref.read(cloudStoreProvider).saveShopping(items);
+      await cloud.saveShopping(items);
     });
   }
 
   void pantry(List<PantryItem> items) {
     final uid = _uid;
+    final cloud = _ref.read(cloudStoreProvider);
     _guard(() async {
       await LocalStore.instance.writeJson(
         uid,
         'pantry',
         items.map((i) => i.toJson()).toList(growable: false),
       );
-      await _ref.read(cloudStoreProvider).savePantry(items);
+      await cloud.savePantry(items);
     });
   }
 
   void scanHistory(List<ScanRecord> records) {
     final uid = _uid;
+    final cloud = _ref.read(cloudStoreProvider);
     _guard(() async {
       await LocalStore.instance.writeJson(
         uid,
         'scanHistory',
         records.map((r) => r.toJson()).toList(growable: false),
       );
-      await _ref.read(cloudStoreProvider).saveScanHistory(records);
+      await cloud.saveScanHistory(records);
     });
   }
 
   void generatedRecipes(List<Recipe> recipes) {
     final uid = _uid;
+    final cloud = _ref.read(cloudStoreProvider);
     _guard(() async {
       await LocalStore.instance.writeJson(
         uid,
         'generatedRecipes',
         recipes.map((r) => r.toJson()).toList(growable: false),
       );
-      await _ref.read(cloudStoreProvider).saveGeneratedRecipes(recipes);
+      await cloud.saveGeneratedRecipes(recipes);
     });
   }
 }
@@ -290,8 +302,9 @@ class FavoritesNotifier extends Notifier<FavoritesState> {
   void hydrate(Set<String> recipeIds, List<RecipeCollection> collections) =>
       state = FavoritesState(recipeIds: recipeIds, collections: collections);
 
-  void _persist() =>
-      ref.read(userPersistenceProvider).favorites(state.recipeIds, state.collections);
+  void _persist() => ref
+      .read(userPersistenceProvider)
+      .favorites(state.recipeIds, state.collections);
 }
 
 final favoritesProvider = NotifierProvider<FavoritesNotifier, FavoritesState>(
@@ -302,6 +315,10 @@ class ScanNotifier extends Notifier<ScanSession> {
   @override
   ScanSession build() => const ScanSession();
 
+  /// Supersedes any in-flight analysis when photos change or a scan is reset,
+  /// so a slow earlier request cannot overwrite the newer session.
+  int _analysisGeneration = 0;
+
   /// Begins a brand-new scan session.
   ///
   /// Wipes everything derived from the previous scan — the scanned results,
@@ -310,33 +327,48 @@ class ScanNotifier extends Notifier<ScanSession> {
   /// checklists seeded from the old pantry — so the homepage only ever shows
   /// the latest scan and its calculations are never contaminated by old data.
   void freshStart() {
+    _analysisGeneration++;
     state = const ScanSession();
     ref.read(recentScanProvider.notifier).clear();
     ref.read(pantryProvider.notifier).clear();
     ref.read(ingredientChecklistProvider.notifier).clearAll();
   }
 
-  void reset() => state = const ScanSession();
+  void reset() {
+    _analysisGeneration++;
+    state = const ScanSession();
+  }
 
-  Future<void> addAndAnalyze(ScanImage image) async {
+  /// Adds a batch of photos and analyses the whole set once.
+  ///
+  /// The old per-photo loop in the UI re-analysed every photo already in the
+  /// session, so picking N photos cost N remote passes (and N proxy rate-limit
+  /// tokens) instead of one.
+  Future<void> addAndAnalyzeMany(List<ScanImage> images) async {
+    if (images.isEmpty) return;
+    final generation = ++_analysisGeneration;
     state = state.copyWith(
-      images: [...state.images, image],
+      images: [...state.images, ...images],
       phase: ScanPhase.analyzing,
       clearError: true,
     );
-    await _analyze();
+    await _analyze(generation);
   }
+
+  Future<void> addAndAnalyze(ScanImage image) => addAndAnalyzeMany([image]);
 
   Future<void> analyzeExistingImages() async {
+    final generation = ++_analysisGeneration;
     state = state.copyWith(phase: ScanPhase.analyzing, clearError: true);
-    await _analyze();
+    await _analyze(generation);
   }
 
-  Future<void> _analyze() async {
+  Future<void> _analyze(int generation) async {
     try {
       final result = await ref
           .read(aiServiceProvider)
           .detectIngredients(state.images);
+      if (generation != _analysisGeneration) return;
 
       // The photo itself was rejected before any model saw its pixels.
       final rejection = result.rejection;
@@ -377,9 +409,7 @@ class ScanNotifier extends Notifier<ScanSession> {
         state = state.copyWith(
           phase: ScanPhase.failed,
           issue: ScanIssue.noFoodIngredients,
-          error: low.isEmpty
-              ? ScanIssue.noFoodIngredients.failureMessage
-              : 'We could not confirm any of the ingredients. Move closer and try again.',
+          error: low.isEmpty ? ScanIssue.noFoodIngredients.failureMessage : 'We could not confirm any of the ingredients. Move closer and try again.',
           lowConfidence: low,
         );
         return;
@@ -396,7 +426,9 @@ class ScanNotifier extends Notifier<ScanSession> {
       );
       ref
           .read(recentScanProvider.notifier)
-          .announce(result.ingredients.map((d) => d.name).toList(growable: false));
+          .announce(
+            result.ingredients.map((d) => d.name).toList(growable: false),
+          );
       ref
           .read(scanHistoryProvider.notifier)
           .record(result.ingredients, imageCount: state.images.length);
@@ -404,6 +436,7 @@ class ScanNotifier extends Notifier<ScanSession> {
       // The vision API failed for a known, classifiable reason. Pick the
       // honest issue and show its message — never raw server text.
       final issue = await _issueForGeminiFailure(error.kind, error, stack);
+      if (generation != _analysisGeneration) return;
       state = state.copyWith(
         phase: ScanPhase.failed,
         issue: issue,
@@ -411,6 +444,7 @@ class ScanNotifier extends Notifier<ScanSession> {
         clearLowConfidence: true,
       );
     } catch (error, stack) {
+      if (generation != _analysisGeneration) return;
       // Truly unexpected. Log it for diagnosis but never blame the network —
       // the user did nothing wrong.
       PipelineLog.failure('scan.analyze', error, stack: stack, reported: true);
@@ -436,7 +470,8 @@ class ScanNotifier extends Notifier<ScanSession> {
       error,
       stack: stack,
       fields: {'kind': kind.name},
-      reported: kind == GeminiFailureKind.server ||
+      reported:
+          kind == GeminiFailureKind.server ||
           kind == GeminiFailureKind.invalidResponse,
     );
     return switch (kind) {
@@ -447,6 +482,7 @@ class ScanNotifier extends Notifier<ScanSession> {
       GeminiFailureKind.network ||
       GeminiFailureKind.timeout => await _classifyTransportFailure(),
       GeminiFailureKind.badRequest => ScanIssue.photoInvalid,
+      GeminiFailureKind.payloadTooLarge => ScanIssue.photoTooLarge,
       GeminiFailureKind.invalidResponse => ScanIssue.apiUnavailable,
     };
   }
@@ -457,9 +493,7 @@ class ScanNotifier extends Notifier<ScanSession> {
   Future<ScanIssue> _classifyTransportFailure() async {
     try {
       final online = await const ConnectivityProbe().isOnline;
-      return online
-          ? ScanIssue.apiUnavailable
-          : ScanIssue.networkUnavailable;
+      return online ? ScanIssue.apiUnavailable : ScanIssue.networkUnavailable;
     } catch (_) {
       return ScanIssue.apiUnavailable;
     }
@@ -488,6 +522,9 @@ class ScanNotifier extends Notifier<ScanSession> {
         ...state.detected,
         DetectedIngredient(name: trimmed, confidence: 1, sourceSeed: -1),
       ],
+      phase: ScanPhase.ready,
+      clearError: true,
+      clearLowConfidence: true,
     );
   }
 
@@ -502,6 +539,11 @@ class ScanNotifier extends Notifier<ScanSession> {
   void removeImage(int seed) {
     state = state.copyWith(
       images: state.images.where((i) => i.seed != seed).toList(growable: false),
+      // Drop only the detections that came from this photo; manual ingredients
+      // and detections from other photos stay attached to their own source.
+      detected: state.detected
+          .where((d) => d.sourceSeed != seed)
+          .toList(growable: false),
     );
   }
 }
@@ -562,31 +604,53 @@ class IngredientChecklistNotifier extends Notifier<Map<String, Set<String>>> {
   @override
   Map<String, Set<String>> build() => const {};
 
+  /// Ingredients the cook deliberately unticked, even though they are in the
+  /// pantry. Newly scanned pantry items must not silently re-tick them.
+  final Map<String, Set<String>> _unticked = {};
+
   Set<String> checkedFor(String recipeId) =>
       state[recipeId] ?? const <String>{};
 
-  /// Fills the list once, the first time the recipe is opened, so whatever is
-  /// already in the pantry starts ticked.
+  /// Seeds pantry contents as ticked when a recipe is first opened, and adds
+  /// newly scanned pantry items later without overriding deliberate unticks.
   void seed(String recipeId, Iterable<String> available) {
-    if (state.containsKey(recipeId)) return;
-    state = {...state, recipeId: available.toSet()};
+    final excluded = _unticked[recipeId] ?? const <String>{};
+    final current = checkedFor(recipeId);
+    final additions = available
+        .map((name) => name.toLowerCase())
+        .where((name) => !excluded.contains(name));
+    final merged = {...current, ...additions};
+    if (merged.length == current.length) return;
+    state = {...state, recipeId: merged};
   }
 
   void toggle(String recipeId, String ingredient) {
+    final key = ingredient.toLowerCase();
     final ticks = {...checkedFor(recipeId)};
-    if (!ticks.remove(ingredient)) ticks.add(ingredient);
+    final unticked = {...(_unticked[recipeId] ?? const <String>{})};
+    if (!ticks.remove(key)) {
+      ticks.add(key);
+      unticked.remove(key);
+    } else {
+      unticked.add(key);
+    }
+    _unticked[recipeId] = unticked;
     state = {...state, recipeId: ticks};
   }
 
   void clear(String recipeId) {
     if (!state.containsKey(recipeId)) return;
     state = {...state}..remove(recipeId);
+    _unticked.remove(recipeId);
   }
 
   /// Forgets every tick list at once. Called when a brand new scan begins,
   /// because the lists were seeded from the previous scan's pantry and would
   /// otherwise report stale "missing" calculations for the new one.
-  void clearAll() => state = const {};
+  void clearAll() {
+    _unticked.clear();
+    state = const {};
+  }
 }
 
 final ingredientChecklistProvider =
@@ -594,16 +658,11 @@ final ingredientChecklistProvider =
       IngredientChecklistNotifier.new,
     );
 
-/// The ingredients a chef can already cook with: whatever is ticked on the
-/// checklist (pantry contents start ticked via [IngredientChecklistNotifier.seed])
-/// plus anything else confirmed in the pantry. Readiness validation derives
-/// "missing = recipe - available" from this single source of truth, so a ticked
-/// ingredient is never reported as missing.
-Set<String> availableIngredients(
-  Set<String> checked,
-  Set<String> pantryNames,
-) =>
-    <String>{...checked, ...pantryNames};
+/// The ingredients a chef can already cook with, according to the checklist.
+/// Pantry contents start ticked via [IngredientChecklistNotifier.seed], so the
+/// ticks remain the single source of truth: unticking an ingredient immediately
+/// makes it missing in the recipe detail, Start Cooking dialog and cooking mode.
+Set<String> availableIngredients(Set<String> checked) => checked;
 
 /// Finished scans (the ingredients we spotted) kept as a per-user history.
 class ScanHistoryNotifier extends Notifier<List<ScanRecord>> {
@@ -799,13 +858,15 @@ class PlannerNotifier extends Notifier<List<PlannedMeal>> {
     ];
     if (freeDays.isEmpty) return null;
 
-    final result = await ref.read(autoPlanServiceProvider).generate(
-      prefs: prefs,
-      pool: pool,
-      freeDays: freeDays,
-      avoidRecipeIds: state.map((m) => m.recipeId).toSet(),
-      contextHint: contextHint,
-    );
+    final result = await ref
+        .read(autoPlanServiceProvider)
+        .generate(
+          prefs: prefs,
+          pool: pool,
+          freeDays: freeDays,
+          avoidRecipeIds: state.map((m) => m.recipeId).toSet(),
+          contextHint: contextHint,
+        );
     if (result.picks.isEmpty) return result;
 
     if (result.recipes.isNotEmpty) {
@@ -915,7 +976,9 @@ class GeneratedRecipesNotifier extends Notifier<List<Recipe>> {
   void addAll(List<Recipe> recipes) {
     if (recipes.isEmpty) return;
     final known = state.map((r) => r.id).toSet();
-    final added = recipes.where((r) => !known.contains(r.id)).toList(growable: false);
+    final added = recipes
+        .where((r) => !known.contains(r.id))
+        .toList(growable: false);
     if (added.isEmpty) return;
     state = [...added, ...state];
     _persist();
@@ -1024,7 +1087,9 @@ final userDataCoordinatorProvider = Provider<void>((ref) {
       final local = await _readLocal(uid);
       final cloud = await _readCloud(ref.read(cloudStoreProvider));
       if (!ref.mounted || token != generation) return; // superseded
-      ref.read(favoritesProvider.notifier).hydrate(
+      ref
+          .read(favoritesProvider.notifier)
+          .hydrate(
             cloud?.favorites ?? local.favorites,
             cloud?.collections ?? local.collections,
           );
@@ -1053,19 +1118,15 @@ final userDataCoordinatorProvider = Provider<void>((ref) {
     }
   }
 
-  ref.listen<AsyncValue<AppState>>(
-    appStateProvider,
-    (_, next) {
-      if (!ref.mounted) return;
-      final profile = next.value?.profile;
-      if (profile == null) return; // still loading
-      if (lastUid == profile.uid) return;
-      lastUid = profile.uid;
-      clearAll();
-      unawaited(hydrate(profile.uid));
-    },
-    fireImmediately: true,
-  );
+  ref.listen<AsyncValue<AppState>>(appStateProvider, (_, next) {
+    if (!ref.mounted) return;
+    final profile = next.value?.profile;
+    if (profile == null) return; // still loading
+    if (lastUid == profile.uid) return;
+    lastUid = profile.uid;
+    clearAll();
+    unawaited(hydrate(profile.uid));
+  }, fireImmediately: true);
 });
 
 class _LocalData {
@@ -1119,7 +1180,9 @@ Future<_LocalData> _readLocal(String uid) async {
   final scanHistory = await store.readJson(uid, 'scanHistory');
   final generated = await store.readJson(uid, 'generatedRecipes');
   return _LocalData(
-    favorites: _idSet(favorites is Map<String, Object?> ? favorites['recipeIds'] : null),
+    favorites: _idSet(
+      favorites is Map<String, Object?> ? favorites['recipeIds'] : null,
+    ),
     collections: _fromJsonList(
       favorites is Map<String, Object?> ? favorites['collections'] : null,
       RecipeCollection.fromJson,
@@ -1158,8 +1221,8 @@ Future<_CloudData?> _readCloud(CloudStore store) async {
 }
 
 Set<String> _idSet(Object? raw) => {
-      for (final id in raw as List<Object?>? ?? const []) id.toString(),
-    };
+  for (final id in raw as List<Object?>? ?? const []) id.toString(),
+};
 
 List<T> _fromJsonList<T>(
   Object? raw,

@@ -43,13 +43,12 @@ RecipeMatch _match({
   required Recipe recipe,
   required List<String> matched,
   required List<String> missing,
-}) =>
-    RecipeMatch(
-      recipe: recipe,
-      matched: matched,
-      missing: missing,
-      reason: 'test',
-    );
+}) => RecipeMatch(
+  recipe: recipe,
+  matched: matched,
+  missing: missing,
+  reason: 'test',
+);
 
 void main() {
   group('compareSuggestions', () {
@@ -194,22 +193,66 @@ void main() {
       expect(matches, isEmpty);
     });
 
-    test('Nigerian staples surface Nigerian dishes, ranked the same way',
-        () async {
-      final matches = await service.suggestNigerian(
-        ingredients: const ['Yam', 'Palm oil', 'Pepper', 'Onion', 'Tomatoes'],
+    test('a recipe containing an allergen is never suggested', () async {
+      final ingredients = const [
+        'Eggs',
+        'Tomato',
+        'Onion',
+        'Garlic',
+        'Pasta',
+        'Rice',
+        'Pepper',
+      ];
+      final withoutAllergy = await service.suggestRecipes(
+        ingredients: ingredients,
+        diets: const [],
+        allergies: const [],
       );
-      expect(matches, isNotEmpty);
-      for (final match in matches) {
-        expect(match.recipe.isNigerian, isTrue);
-      }
-      for (var i = 1; i < matches.length; i++) {
+      final withAllergy = await service.suggestRecipes(
+        ingredients: ingredients,
+        diets: const [],
+        allergies: const ['egg'],
+      );
+
+      expect(
+        withoutAllergy.any(
+          (m) => m.recipe.ingredients.any(
+            (i) => i.name.toLowerCase().contains('egg'),
+          ),
+        ),
+        isTrue,
+        reason: 'control: egg recipes should be matchable without an allergy',
+      );
+      for (final match in withAllergy) {
+        final hasEgg = match.recipe.ingredients.any(
+          (i) => i.name.toLowerCase().contains('egg'),
+        );
         expect(
-          compareSuggestions(matches[i - 1], matches[i]),
-          lessThanOrEqualTo(0),
+          hasEgg,
+          isFalse,
+          reason: '${match.recipe.title} should not be suggested',
         );
       }
     });
+
+    test(
+      'Nigerian staples surface Nigerian dishes, ranked the same way',
+      () async {
+        final matches = await service.suggestNigerian(
+          ingredients: const ['Yam', 'Palm oil', 'Pepper', 'Onion', 'Tomatoes'],
+        );
+        expect(matches, isNotEmpty);
+        for (final match in matches) {
+          expect(match.recipe.isNigerian, isTrue);
+        }
+        for (var i = 1; i < matches.length; i++) {
+          expect(
+            compareSuggestions(matches[i - 1], matches[i]),
+            lessThanOrEqualTo(0),
+          );
+        }
+      },
+    );
   });
 
   group('scan results UI', () {
@@ -245,8 +288,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('empty results show guidance and both next steps',
-        (tester) async {
+    testWidgets('empty results show guidance and both next steps', (
+      tester,
+    ) async {
       await pumpScanRecipes(
         tester,
         const ScanSuggestion(matches: [], ingredientCount: 4),

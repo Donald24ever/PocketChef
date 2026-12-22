@@ -1,4 +1,11 @@
-enum PasswordIssue { tooShort, needsUpper, needsLower, needsDigit, resemblesEmail, common }
+enum PasswordIssue {
+  tooShort,
+  needsUpper,
+  needsLower,
+  needsDigit,
+  resemblesEmail,
+  common,
+}
 
 class PasswordPolicy {
   static const int minLength = 8;
@@ -29,15 +36,22 @@ class PasswordPolicy {
   static List<PasswordIssue> issues(String password, {String? email}) {
     final issues = <PasswordIssue>[];
     if (password.length < minLength) issues.add(PasswordIssue.tooShort);
-    if (!RegExp(r'[A-Z]').hasMatch(password)) issues.add(PasswordIssue.needsUpper);
-    if (!RegExp(r'[a-z]').hasMatch(password)) issues.add(PasswordIssue.needsLower);
+    if (!RegExp(r'[A-Z]').hasMatch(password)) {
+      issues.add(PasswordIssue.needsUpper);
+    }
+    if (!RegExp(r'[a-z]').hasMatch(password)) {
+      issues.add(PasswordIssue.needsLower);
+    }
     if (!RegExp(r'\d').hasMatch(password)) issues.add(PasswordIssue.needsDigit);
     if (_common.contains(password.toLowerCase())) {
       issues.add(PasswordIssue.common);
     }
     if (email != null) {
       final local = email.split('@').first.toLowerCase();
-      final normalized = password.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+      final normalized = password.toLowerCase().replaceAll(
+        RegExp(r'[^a-z0-9]'),
+        '',
+      );
       if (normalized.isNotEmpty &&
           (normalized == local ||
               (local.length >= 3 && normalized.contains(local)))) {
@@ -77,9 +91,7 @@ class PasswordPolicy {
       PasswordIssue.common: 'Not a common password',
     };
     if (complianceRequired) {
-      return [
-        for (final issue in result) guidance[issue]!,
-      ];
+      return [for (final issue in result) guidance[issue]!];
     }
     final first = result.first;
     return [guidance[first]!];
@@ -96,6 +108,7 @@ class AuthException implements Exception {
   static const accountLocked = 'account-locked';
   static const invalidVerificationCode = 'invalid-verification-code';
   static const wrongPassword = 'wrong-password';
+  static const requiresRecentLogin = 'requires-recent-login';
 
   @override
   String toString() => message;

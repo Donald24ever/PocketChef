@@ -19,6 +19,18 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Never emit a debug-signed artifact from a release task. CI also guards this,
+// but the build itself must fail closed when the upload key is unavailable.
+val releaseBuildRequested = gradle.startParameter.taskNames.any {
+    it.contains("release", ignoreCase = true)
+}
+if (releaseBuildRequested && !keystorePropertiesFile.exists()) {
+    throw org.gradle.api.GradleException(
+        "Release builds require android/key.properties. " +
+            "Provide the upload keystore or use an explicit debug build instead."
+    )
+}
+
 android {
     namespace = "com.pocketchef.pocketchef_ai"
     compileSdk = flutter.compileSdkVersion
@@ -57,11 +69,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
-            }
+            signingConfig = signingConfigs.getByName("release")
             // R8 code shrinking + resource shrinking for a smaller, faster APK.
             // Flutter's Gradle plugin injects the required keep rules automatically.
             isMinifyEnabled = true

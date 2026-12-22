@@ -49,15 +49,13 @@ class CloudStore {
     );
   }
 
-  Future<void> saveFavorites(Set<String> recipeIds) => _saveMeta(
-    'favourites',
-    {'recipeIds': recipeIds.toList(growable: false)},
-  );
+  Future<void> saveFavorites(Set<String> recipeIds) =>
+      _saveMeta('favourites', {'recipeIds': recipeIds.toList(growable: false)});
 
-  Future<void> saveCollections(List<RecipeCollection> collections) =>
-      _saveMeta('collections', {
-        'collections': collections.map((c) => c.toJson()).toList(growable: false),
-      });
+  Future<void> saveCollections(List<RecipeCollection> collections) => _saveMeta(
+    'collections',
+    {'collections': collections.map((c) => c.toJson()).toList(growable: false)},
+  );
 
   Future<void> savePlanner(List<PlannedMeal> meals) => _saveMeta('planner', {
     'meals': meals.map((m) => m.toJson()).toList(growable: false),
@@ -85,26 +83,34 @@ class CloudStore {
     final uid = _guard();
     if (uid == null) return;
     await _write(
-      () => _meta(uid, document).set(
-        {...data, 'updatedAt': FieldValue.serverTimestamp()},
-        SetOptions(merge: true),
-      ),
+      () => _meta(uid, document).set({
+        ...data,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true)),
     );
   }
 
   /// Removes every record the account owns: the per-user meta documents
   /// (favourites, collections, planner, shopping, pantry, scan history,
   /// generated recipes) and the profile document itself.
-  Future<void> deleteUserData(String uid) async {
-    if (!FirebaseBootstrap.isReady) return;
-    await _write(() async {
+  Future<bool> deleteUserData(String uid) async {
+    if (!FirebaseBootstrap.isReady) return false;
+    if (FirebaseAuth.instance.currentUser?.uid != uid) return false;
+    try {
       final ref = _users(uid);
-      final metaDocs = await ref.collection('meta').get();
+      final metaDocs = await ref
+          .collection('meta')
+          .get()
+          .timeout(const Duration(seconds: 6));
       for (final doc in metaDocs.docs) {
         await ref.collection('meta').doc(doc.id).delete();
       }
       await ref.delete();
-    });
+      return true;
+    } catch (error) {
+      if (kDebugMode) debugPrint('CloudStore delete failed: $error');
+      return false;
+    }
   }
 
   // ----------------------------------------------------------------- reads

@@ -1,0 +1,112 @@
+default_platform(:android)
+
+PACKAGE_NAME = "com.pocketchef.pocketchef_ai".freeze
+DEFAULT_AAB = File.expand_path(
+  "../build/app/outputs/bundle/release/app-release.aab",
+  __dir__
+).freeze
+
+TRACK_ALIASES = {
+  "internal" => "internal",
+  "alpha" => "alpha",
+  "closed" => "alpha",
+  "beta" => "beta",
+  "open" => "beta",
+  "production" => "production"
+}.freeze
+
+RELEASE_STATUSES = %w[completed draft halted inProgress].freeze
+
+def play_track(value)
+  track = TRACK_ALIASES[value.to_s.downcase]
+  UI.user_error!(
+    "Unknown Play track '#{value}'. Use internal, closed/alpha, open/beta, or production."
+  ) unless track
+  track
+end
+
+def play_bool(value)
+  %w[1 true yes y].include?(value.to_s.downcase)
+end
+
+def option_or_env(options, key, env_key)
+  options.key?(key) ? options[key] : ENV[env_key]
+end
+
+def play_rollout(value)
+  return nil if value.nil? || value.to_s.empty?
+
+  fraction = Float(value)
+  unless fraction.positive? && fraction <= 1.0
+    UI.user_error!("rollout must be greater than 0 and at most 1 (e.g. 0.01).")
+  end
+  fraction
+rescue ArgumentError, TypeError
+  UI.user_error!("rollout must be a number between 0 and 1 (e.g. 0.01).")
+end
+
+def assert_uploadable_aab!(path)
+  UI.user_error!(
+    "AAB not found: #{path}. Build it first or set PLAY_AAB=/path/to/app.aab."
+  ) unless File.file?(path)
+  UI.user_error!("Expected an .aab file, got: #{path}") unless path.end_with?(".aab")
+
+  # Firebase API keys legitimately start with "AIza", so grepping native
+  # libraries for that prefix produces false positives. Secret safety is
+  # enforced at build time: Play artifacts must come from the signed release
+  # workflow, which injects GEMINI_PROXY_URL and never GEMINI_API_KEY.
+end
+
+platform :android do
+  desc "Upload the signed release AAB to Google Play"
+  lane :upload_play do |options|
+    aab = (option_or_env(options, :aab, "PLAY_AAB") || DEFAULT_AAB).to_s
+    track = play_track(option_or_env(options, :track, "PLAY_TRACK") || "internal")
+    status = (
+      option_or_env(options, :status, "PLAY_RELEASE_STATUS") ||
+      (track == "production" ? "draft" : "completed")
+    ).to_s
+    unless RELEASE_STATUSES.include?(status)
+      UI.user_error!(
+        "Unknown release status '#{status}'. Use completed, draft, halted, or inProgress."
+      )
+    end
+
+    rollout = play_rollout(option_or_env(options, :rollout, "PLAY_ROLLOUT"))
+    validate_only = play_bool(option_or_env(options, :validate_only, "PLAY_VALIDATE_ONLY"))
+    upload_metadata = play_bool(
+      option_or_env(options, :with_metadata, "PLAY_UPLOAD_METADATA")
+    )
+
+    assert_uploadable_aab!(aab)
+
+    UI.message("Uploading #{aab} to Play track '#{track}' (#{status})...")
+
+    params = {
+      package_name: PACKAGE_NAME,
+      aab: aab,
+      track: track,
+      release_status: status,
+      skip_upload_apk: true,
+      skip_upload_aab: false,
+      skip_upload_metadata: !upload_metadata,
+      skip_upload_changelogs: !upload_metadata,
+      skip_upload_images: !upload_metadata,
+      skip_upload_screenshots: !upload_metadata,
+      validate_only: validate_only
+    }
+    params[:rollout] = rollout unless rollout.nil?
+    params[:metadata_path] = ENV["PLAY_METADATA_PATH"] if upload_metadata && ENV["PLAY_METADATA_PATH"]
+
+    supply(params)
+
+    UI.success(
+      validate_only ? "Play validation passed." : "Uploaded #{aab} to the '#{track}' track."
+    )
+  end
+
+  desc "Validate credentials and the AAB without publishing"
+  lane :validate_play do |options|
+    upload_play(options.merge(validate_only: true))
+  end
+end

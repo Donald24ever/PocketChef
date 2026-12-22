@@ -30,11 +30,9 @@ class AutoPlanResult {
 /// the local [MealPlanner] ranks the bundled catalog instead. A plan is
 /// always produced.
 class AutoPlanService {
-  AutoPlanService({
-    GeminiService? gemini,
-    MealPlanner? planner,
-  }) : _gemini = gemini ?? GeminiService(),
-       _planner = planner ?? const MealPlanner();
+  AutoPlanService({GeminiService? gemini, MealPlanner? planner})
+    : _gemini = gemini ?? GeminiService(),
+      _planner = planner ?? const MealPlanner();
 
   final GeminiService _gemini;
   final MealPlanner _planner;
@@ -49,7 +47,9 @@ class AutoPlanService {
     String contextHint = '',
   }) async {
     final slots = prefs.slotCount(freeDays);
-    if (slots == 0) return const AutoPlanResult(picks: [], recipes: [], source: 'local');
+    if (slots == 0) {
+      return const AutoPlanResult(picks: [], recipes: [], source: 'local');
+    }
 
     if (isAiAvailable) {
       try {
@@ -119,8 +119,12 @@ class AutoPlanService {
     final diet = prefs.diets.isEmpty
         ? 'none'
         : prefs.diets.map((d) => d.label).join(', ');
-    final allergens = prefs.allergies.isEmpty ? 'none' : prefs.allergies.join(', ');
-    final cuisine = prefs.cuisine.isEmpty ? 'any cuisine' : '${prefs.cuisine} cuisine';
+    final allergens = prefs.allergies.isEmpty
+        ? 'none'
+        : prefs.allergies.join(', ');
+    final cuisine = prefs.cuisine.isEmpty
+        ? 'any cuisine'
+        : '${prefs.cuisine} cuisine';
     final pantry = prefs.availableIngredients.isEmpty
         ? 'nothing special'
         : prefs.availableIngredients.take(12).join(', ');
@@ -157,7 +161,7 @@ Required: at least 4 ingredients and 3 steps per recipe, real ingredient names, 
       if (raw is! Map<String, dynamic>) continue;
       try {
         final recipe = _normalise(raw, epoch, i, prefs);
-        if (_isUsable(recipe)) recipes.add(recipe);
+        if (_isUsable(recipe, prefs)) recipes.add(recipe);
       } catch (_) {
         // Skip malformed entries; the caller falls back if we come up short.
       }
@@ -180,7 +184,8 @@ Required: at least 4 ingredients and 3 steps per recipe, real ingredient names, 
       'artSeed': title.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-'),
       'imageUrl': (raw['imageUrl'] as String?) ?? '',
       'meals': [mealType.name],
-      if ((raw['servings'] as num?) == null) 'servings': prefs.people,
+      // Household size is a hard preference, not a model suggestion.
+      'servings': prefs.people,
       if (raw['diets'] is! List) 'diets': const <String>[],
       if (raw['ingredients'] is! List) 'ingredients': const [],
       if (raw['steps'] is! List) 'steps': const [],
@@ -188,12 +193,31 @@ Required: at least 4 ingredients and 3 steps per recipe, real ingredient names, 
     return Recipe.fromJson(data);
   }
 
-  bool _isUsable(Recipe recipe) =>
-      recipe.title.isNotEmpty &&
-      recipe.ingredients.length >= 4 &&
-      recipe.steps.length >= 3 &&
-      recipe.minutes > 0 &&
-      recipe.minutes <= 240;
+  /// The model is asked to follow the preferences, but its answer is not
+  /// trusted: anything outside the requested time/diet/allergen envelope is
+  /// rejected so the local planner can take over.
+  bool _isUsable(Recipe recipe, PlanPreferences prefs) {
+    if (recipe.title.isEmpty ||
+        recipe.ingredients.length < 4 ||
+        recipe.steps.length < 3 ||
+        recipe.minutes <= 0 ||
+        recipe.minutes > prefs.maxMinutes) {
+      return false;
+    }
+    if (!prefs.diets.every(recipe.diets.contains)) return false;
+    final allergens = prefs.allergies
+        .map((a) => a.toLowerCase().trim())
+        .where((a) => a.isNotEmpty)
+        .toList(growable: false);
+    if (recipe.ingredients.any(
+      (ingredient) => allergens.any(
+        (allergen) => ingredient.name.toLowerCase().contains(allergen),
+      ),
+    )) {
+      return false;
+    }
+    return true;
+  }
 
   Map<String, dynamic>? _decodeJson(String text) {
     var cleaned = text.trim();

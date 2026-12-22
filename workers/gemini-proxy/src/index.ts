@@ -8,6 +8,9 @@ export interface Env {
 const ALLOWED_MODELS = new Set(["gemini-3.1-flash-lite"]);
 const RATE_LIMIT = 20;
 const RATE_WINDOW_SECONDS = 60;
+// A 12 MB photo becomes ~16 MB after base64 + JSON wrapping. Leave headroom
+// for the envelope, but cap abusive payloads before they reach the API key.
+const MAX_BODY_BYTES = 20 * 1024 * 1024;
 const JWKS_URL =
   "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
 
@@ -24,6 +27,13 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method !== "POST") {
       return json(405, { error: "method_not_allowed" });
+    }
+
+    // Content-Length can be spoofed, so this is only an early rejection. The
+    // actual body is measured again after authentication below.
+    const declaredLength = Number(request.headers.get("content-length") ?? 0);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+      return json(413, { error: "payload_too_large" });
     }
 
     // 1. Require a signed-in Firebase user (guests use anonymous auth).
@@ -48,18 +58,45 @@ export default {
       return json(400, { error: "bad_model" });
     }
 
-    // 4. Forward the body verbatim; the key stays server-side.
-    const upstream = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": env.GEMINI_API_KEY,
+    // 4. Parse, size-check and validate the minimal Gemini envelope. Even an
+    // authenticated caller must not be able to spend quota on arbitrary JSON.
+    const body = await request.text();
+    if (new TextEncoder().encode(body).byteLength > MAX_BODY_BYTES) {
+      return json(413, { error: "payload_too_large" });
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(body);
+    } catch {
+      return json(400, { error: "invalid_body" });
+    }
+    if (!isGeminiPayload(payload)) {
+      return json(400, { error: "invalid_body" });
+    }
+
+    // 5. Forward the validated body; the key stays server-side. Bound the
+    // upstream call so a hung Gemini request cannot burn the client's timeout.
+    const controller = new AbortController();
+    const upstreamTimeout = setTimeout(() => controller.abort(), 60_000);
+    let upstream: Response;
+    try {
+      upstream = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": env.GEMINI_API_KEY,
+          },
+          body,
+          signal: controller.signal,
         },
-        body: await request.text(),
-      },
-    );
+      );
+    } catch {
+      return json(504, { error: "upstream_timeout" });
+    } finally {
+      clearTimeout(upstreamTimeout);
+    }
 
     return new Response(await upstream.text(), {
       status: upstream.status,
@@ -76,11 +113,44 @@ function json(status: number, body: unknown): Response {
 }
 
 async function isRateLimited(uid: string, kv: KVNamespace): Promise<boolean> {
-  const key = `rl:${uid}`;
+  // Fixed window: refreshing the TTL on every call would keep a busy user
+  // permanently limited. Concurrency is still best-effort with KV, but the
+  // window itself no longer slides.
+  const bucket = Math.floor(Date.now() / 1000 / RATE_WINDOW_SECONDS);
+  const key = `rl:${uid}:${bucket}`;
   const current = parseInt((await kv.get(key)) ?? "0", 10);
   if (current >= RATE_LIMIT) return true;
   await kv.put(key, String(current + 1), { expirationTtl: RATE_WINDOW_SECONDS });
   return false;
+}
+
+function isGeminiPayload(payload: unknown): payload is { contents: unknown[] } {
+  if (!payload || typeof payload !== "object") return false;
+  const contents = (payload as { contents?: unknown }).contents;
+  if (!Array.isArray(contents) || contents.length === 0 || contents.length > 20) {
+    return false;
+  }
+  return contents.every((content) => {
+    if (!content || typeof content !== "object") return false;
+    const parts = (content as { parts?: unknown }).parts;
+    if (!Array.isArray(parts) || parts.length === 0 || parts.length > 20) {
+      return false;
+    }
+    return parts.every((part) => {
+      if (!part || typeof part !== "object") return false;
+      const candidate = part as {
+        text?: unknown;
+        inline_data?: { mime_type?: unknown; data?: unknown };
+      };
+      if (typeof candidate.text === "string") return true;
+      const inline = candidate.inline_data;
+      return (
+        !!inline &&
+        typeof inline.mime_type === "string" &&
+        typeof inline.data === "string"
+      );
+    });
+  });
 }
 
 interface Jwk {

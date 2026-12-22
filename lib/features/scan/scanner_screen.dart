@@ -101,30 +101,28 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
           throw StateError('Camera is not ready.');
         }
         final file = await controller.takePicture();
-        PipelineLog.step(
-          'camera.capture',
-          'photo saved',
-          {'path': file.path},
-        );
+        // Local file paths are user data; log only the byte count.
         bytes = await file.readAsBytes();
         if (bytes.isEmpty) {
           throw StateError('Captured photo is empty.');
         }
-        PipelineLog.step('camera.read', 'bytes ready', {
-          'bytes': bytes.length,
-          'path': file.path,
-        });
+        PipelineLog.step('camera.read', 'bytes ready', {'bytes': bytes.length});
       } catch (error, stack) {
         // A real camera failure must end as a camera problem, never as a
         // fabricated demo scan or a blamed network.
-        PipelineLog.failure('camera.capture', error, stack: stack, reported: true);
+        PipelineLog.failure(
+          'camera.capture',
+          error,
+          stack: stack,
+          reported: true,
+        );
         ref.read(scanProvider.notifier).failScan(ScanIssue.cameraUnavailable);
         return;
       }
 
       final image = ScanImage(
         bytes: bytes,
-        seed: DateTime.now().millisecondsSinceEpoch % 10007,
+        seed: ScanImageId.next(),
         label: 'Camera',
       );
       await ref.read(scanProvider.notifier).addAndAnalyze(image);
@@ -163,29 +161,22 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
       final picked = await ImagePicker().pickMultiImage();
       if (picked.isEmpty) return;
       final notifier = ref.read(scanProvider.notifier);
+      final batch = <ScanImage>[];
       for (var i = 0; i < picked.length; i++) {
         final bytes = await picked[i].readAsBytes();
         if (bytes.isEmpty) {
-          PipelineLog.failure(
-            'library.read',
-            'picked photo is empty',
-            fields: {'path': picked[i].path},
-          );
+          PipelineLog.failure('library.read', 'picked photo is empty');
           notifier.failScan(ScanIssue.photoInvalid);
           return;
         }
         PipelineLog.step('camera.read', 'library bytes ready', {
           'bytes': bytes.length,
-          'path': picked[i].path,
         });
-        await notifier.addAndAnalyze(
-          ScanImage(
-            bytes: bytes,
-            seed: (DateTime.now().millisecondsSinceEpoch + i * 977) % 10007,
-            label: 'Library',
-          ),
+        batch.add(
+          ScanImage(bytes: bytes, seed: ScanImageId.next(), label: 'Library'),
         );
       }
+      await notifier.addAndAnalyzeMany(batch);
       await _openResults();
     } catch (_) {
       if (mounted) {
@@ -359,10 +350,7 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     ScanIssue.cameraUnavailable => const _ScanRecovery(
       icon: Icons.photo_camera_back_outlined,
       title: 'The camera could not take the photo',
-      hints: [
-        'Close other apps using the camera',
-        'Retake the photo',
-      ],
+      hints: ['Close other apps using the camera', 'Retake the photo'],
       primaryLabel: 'Scan again',
     ),
     ScanIssue.photoInvalid => const _ScanRecovery(
@@ -377,10 +365,7 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     ScanIssue.photoTooLarge => const _ScanRecovery(
       icon: Icons.image_not_supported_outlined,
       title: 'Photo is too large to process',
-      hints: [
-        'Take a closer photo',
-        'Pick a smaller picture',
-      ],
+      hints: ['Take a closer photo', 'Pick a smaller picture'],
       primaryLabel: 'Scan again',
     ),
     ScanIssue.lowImageQuality => const _ScanRecovery(
@@ -416,19 +401,13 @@ class _ScannerScreenState extends ConsumerState<ScannerScreen> {
     ScanIssue.apiUnavailable => const _ScanRecovery(
       icon: Icons.cloud_off_rounded,
       title: 'Ingredient detection is temporarily unavailable',
-      hints: [
-        'The service may be briefly down',
-        'Try again in a moment',
-      ],
+      hints: ['The service may be briefly down', 'Try again in a moment'],
       primaryLabel: 'Retry Scan',
     ),
     ScanIssue.rateLimited => const _ScanRecovery(
       icon: Icons.schedule_rounded,
       title: 'Ingredient detection is busy right now',
-      hints: [
-        'Too many scans at once',
-        'Try again in a moment',
-      ],
+      hints: ['Too many scans at once', 'Try again in a moment'],
       primaryLabel: 'Retry Scan',
     ),
     ScanIssue.authenticationFailed => const _ScanRecovery(
@@ -1039,9 +1018,8 @@ class _ScanProblemOverlay extends StatelessWidget {
                                 hint,
                                 style: context.ui(
                                   13.5,
-                                  color: const Color(
-                                    0xFFFFFBF4,
-                                  ).withValues(alpha: 0.82),
+                                  color: const Color(0xFFFFFBF4)
+                                      .withValues(alpha: 0.82),
                                   height: 1.4,
                                 ),
                               ),

@@ -55,11 +55,12 @@ class PipelineLog {
     Map<String, Object?> fields = const {},
     bool reported = false,
   }) {
+    final safeError = _safeErrorText(error);
     final entry = StringBuffer('[$_prefix] FAIL ');
     entry
       ..write(_sanitize(stage))
       ..write(' ')
-      ..write(error);
+      ..write(safeError);
     for (final entryField in fields.entries) {
       entry
         ..write(' | ')
@@ -68,7 +69,31 @@ class PipelineLog {
         ..write(entryField.value);
     }
     if (kDebugMode) debugPrint(entry.toString());
-    if (reported) FirebaseBootstrap.reportError(error, stack);
+    if (reported) FirebaseBootstrap.reportError(safeError, stack);
+  }
+
+  /// Converts an exception into a bounded, redacted description. Raw exceptions
+  /// can contain local file paths or header values, which must never reach
+  /// debug logs or Crashlytics.
+  static String _safeErrorText(Object error) {
+    var text = error.toString();
+    text = text.replaceAll(
+      RegExp(r'(bearer\s+)[A-Za-z0-9._-]+', caseSensitive: false),
+      r'$1<redacted>',
+    );
+    text = text.replaceAll(
+      RegExp(
+        r'(x-goog-api-key\s*[:=]\s*)[A-Za-z0-9._-]+',
+        caseSensitive: false,
+      ),
+      r'$1<redacted>',
+    );
+    text = text.replaceAll(
+      RegExp(r'(/Users/|/var/folders/|/data/user/|C:\\Users\\)[^\s,;}\]]+'),
+      '<path>',
+    );
+    if (text.length > 300) text = '${text.substring(0, 300)}…';
+    return text;
   }
 
   static const String _prefix = 'scan-pipeline';

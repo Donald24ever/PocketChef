@@ -41,9 +41,7 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
             .read(pantryProvider)
             .map((e) => e.name.toLowerCase())
             .toSet();
-        ref
-            .read(ingredientChecklistProvider.notifier)
-            .seed(recipe.id, pantry);
+        ref.read(ingredientChecklistProvider.notifier).seed(recipe.id, pantry);
       }
       _checkIn();
     });
@@ -60,15 +58,9 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
     final recipe = ref.read(recipeRepositoryProvider).byId(widget.recipeId);
     if (recipe == null) return;
     _checkedIn = true;
-    final pantryNames = ref
-        .read(pantryProvider)
-        .map((e) => e.name.toLowerCase())
-        .toSet();
     final checked =
         ref.read(ingredientChecklistProvider)[recipe.id] ?? const <String>{};
-    final missing = recipe.missingFrom(
-      availableIngredients(checked, pantryNames),
-    );
+    final missing = recipe.missingFrom(availableIngredients(checked));
     if (missing.isNotEmpty) {
       ref
           .read(shoppingProvider.notifier)
@@ -155,35 +147,30 @@ class _CookingScreenState extends ConsumerState<CookingScreen> {
       return const Scaffold(body: Center(child: Text('Recipe not found.')));
     }
 
+    ref.listen(pantryProvider, (_, pantry) {
+      ref
+          .read(ingredientChecklistProvider.notifier)
+          .seed(recipe.id, pantry.map((e) => e.name.toLowerCase()));
+    });
+
     return Theme(
       data: AppTheme.dark(),
       child: Builder(
         builder: (context) {
           final c = context.c;
-          final pantryNames = ref.watch(
-            pantryProvider.select((p) {
-              final names = <String>{};
-              for (final item in p) {
-                names.add(item.name.toLowerCase());
-              }
-              return names;
-            }),
-          );
           final checked = ref.watch(
             ingredientChecklistProvider.select(
               (s) => s[widget.recipeId] ?? const <String>{},
             ),
           );
-          final missing = recipe.missingFrom(
-            availableIngredients(checked, pantryNames),
-          );
+          final missing = recipe.missingFrom(availableIngredients(checked));
           if (recipe.steps.isEmpty) {
             return Scaffold(
               backgroundColor: c.background,
-              appBar: AppBar(title: Text(recipe.title, style: context.serif(20))),
-              body: const Center(
-                child: Text('This recipe has no steps yet.'),
+              appBar: AppBar(
+                title: Text(recipe.title, style: context.serif(20)),
               ),
+              body: const Center(child: Text('This recipe has no steps yet.')),
             );
           }
           final step = recipe.steps[_step];
@@ -704,7 +691,10 @@ class _ReadyBanner extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Ready to Cook!', style: context.serif(19, color: c.olive)),
+                Text(
+                  'Ready to Cook!',
+                  style: context.serif(19, color: c.olive),
+                ),
                 const SizedBox(height: 3),
                 Text(
                   'Every ingredient is ticked — time to get going.',
@@ -729,7 +719,8 @@ class _CelebrationIcon extends StatelessWidget {
       tween: Tween<double>(begin: 0.6, end: 1),
       duration: const Duration(milliseconds: 380),
       curve: Curves.easeOutBack,
-      builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
+      builder: (context, scale, child) =>
+          Transform.scale(scale: scale, child: child),
       child: Container(
         width: 44,
         height: 44,

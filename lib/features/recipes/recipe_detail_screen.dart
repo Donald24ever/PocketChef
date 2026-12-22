@@ -40,9 +40,7 @@ class _RecipeDetailScreenState extends ConsumerState<RecipeDetailScreen> {
             .read(pantryProvider)
             .map((e) => e.name.toLowerCase())
             .toSet();
-        ref
-            .read(ingredientChecklistProvider.notifier)
-            .seed(recipe.id, pantry);
+        ref.read(ingredientChecklistProvider.notifier).seed(recipe.id, pantry);
       });
     }
   }
@@ -69,10 +67,15 @@ class _RecipeDetailScreenState extends ConsumerState<RecipeDetailScreen> {
         return names;
       }),
     );
+    ref.listen(pantryProvider, (_, pantry) {
+      ref
+          .read(ingredientChecklistProvider.notifier)
+          .seed(recipe.id, pantry.map((e) => e.name.toLowerCase()));
+    });
     final checked = ref.watch(
       ingredientChecklistProvider.select((s) => s[recipe.id] ?? const {}),
     );
-    final onHand = availableIngredients(checked, pantryNames);
+    final onHand = availableIngredients(checked);
     final matched = recipe.matchedWith(onHand);
     final missing = recipe.missingFrom(onHand);
     final viewTop = MediaQuery.paddingOf(context).top;
@@ -560,12 +563,12 @@ class _ChecklistSection extends ConsumerWidget {
                 .read(ingredientChecklistProvider.notifier)
                 .toggle(recipe.id, ingredient.name.toLowerCase()),
             trailing: checked.contains(ingredient.name.toLowerCase())
-              ? null
-              : _PantryHint(
-                  inPantry: pantryNames.contains(
-                    ingredient.name.toLowerCase(),
+                ? null
+                : _PantryHint(
+                    inPantry: pantryNames.contains(
+                      ingredient.name.toLowerCase(),
+                    ),
                   ),
-                ),
           ),
       ],
     );
@@ -684,10 +687,7 @@ class _HeritageCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          Text(
-            heritage.origin,
-            style: context.serif(19, height: 1.35),
-          ),
+          Text(heritage.origin, style: context.serif(19, height: 1.35)),
           const SizedBox(height: 14),
           _HeritageBlock(
             icon: Icons.favorite_outline_rounded,
@@ -813,7 +813,10 @@ class _HeritageTags extends StatelessWidget {
           children: [
             for (final tag in tags)
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
                 decoration: BoxDecoration(
                   color: c.surface,
                   borderRadius: BorderRadius.circular(999),

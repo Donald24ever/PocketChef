@@ -21,6 +21,17 @@ class DinnerIn20Screen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final c = context.c;
     final meals = ref.watch(dinnerIn20Provider);
+    // When pantry items are available the list is ranked by fewest missing
+    // first, so index 0 is not necessarily the fastest meal. Only badge the
+    // earliest row that actually holds the minimum time.
+    var fastestIndex = -1;
+    for (var i = 0; i < meals.length; i++) {
+      if (fastestIndex < 0 ||
+          meals[i].recipe.totalMinutes <
+              meals[fastestIndex].recipe.totalMinutes) {
+        fastestIndex = i;
+      }
+    }
 
     return Scaffold(
       body: SafeArea(
@@ -63,7 +74,12 @@ class DinnerIn20Screen extends ConsumerWidget {
             else ...[
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(context.hPad, 10, context.hPad, 4),
+                  padding: EdgeInsets.fromLTRB(
+                    context.hPad,
+                    10,
+                    context.hPad,
+                    4,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -75,13 +91,21 @@ class DinnerIn20Screen extends ConsumerWidget {
                       const SizedBox(height: 6),
                       Row(
                         children: [
-                          Icon(Icons.speed_rounded, size: 15, color: c.inkTertiary),
+                          Icon(
+                            Icons.speed_rounded,
+                            size: 15,
+                            color: c.inkTertiary,
+                          ),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              'Fastest first — prep and cook, with meals you can '
-                              'make right now on top.',
-                              style: context.ui(13, height: 1.4, color: c.inkSecondary),
+                              'Meals you can make right now on top, then the '
+                              'quickest prep and cook times.',
+                              style: context.ui(
+                                13,
+                                height: 1.4,
+                                color: c.inkSecondary,
+                              ),
                             ),
                           ),
                         ],
@@ -93,13 +117,10 @@ class DinnerIn20Screen extends ConsumerWidget {
               SliverList.separated(
                 itemCount: meals.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 6),
-                itemBuilder: (context, index) {
-                  final meal = meals[index];
-                  return _QuickMealRow(
-                    meal: meal,
-                    highlightFastest: index == 0,
-                  );
-                },
+                itemBuilder: (context, index) => _QuickMealRow(
+                  meal: meals[index],
+                  highlightFastest: index == fastestIndex,
+                ),
               ),
               const SliverToBoxAdapter(child: SizedBox(height: 32)),
             ],
@@ -123,7 +144,7 @@ class _QuickMealRow extends StatelessWidget {
     final subtitle = meal.matched.isEmpty
         ? recipe.blurb
         : 'You have ${meal.matched.length} of ${recipe.ingredients.length} '
-            '${recipe.ingredients.length == 1 ? 'ingredient' : 'ingredients'}';
+              '${recipe.ingredients.length == 1 ? 'ingredient' : 'ingredients'}';
     return PressScale(
       onTap: () {
         Haptics.light();
@@ -229,7 +250,11 @@ class _QuickMealRow extends StatelessWidget {
           const SizedBox(width: 4),
           Text(
             label,
-            style: context.ui(11.5, weight: FontWeight.w600, color: c.inkSecondary),
+            style: context.ui(
+              11.5,
+              weight: FontWeight.w600,
+              color: c.inkSecondary,
+            ),
           ),
         ],
       ),

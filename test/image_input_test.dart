@@ -71,11 +71,11 @@ void main() {
       expect(prepared.bytes, same(png));
     });
 
-    test('a valid PNG reports usable dimensions', () async {
+    test('a valid PNG reports its real dimensions', () async {
       final png = await realPng();
       final (prepared, _) = await validator.prepare(png);
-      expect(prepared!.width, greaterThan(0));
-      expect(prepared.height, greaterThan(0));
+      expect(prepared!.width, 16);
+      expect(prepared.height, 16);
     });
   });
 }

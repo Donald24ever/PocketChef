@@ -29,8 +29,8 @@ class PrivacyScreen extends ConsumerWidget {
     final c = context.c;
     final app = ref.watch(appStateProvider).value;
     final profile = app?.profile ?? UserProfile.guest;
-    final settings = ref.watch(securitySettingsProvider).value ??
-        const SecuritySettings();
+    final settings =
+        ref.watch(securitySettingsProvider).value ?? const SecuritySettings();
     final audit = ref.watch(securityAuditProvider);
 
     return Scaffold(
@@ -50,10 +50,7 @@ class PrivacyScreen extends ConsumerWidget {
                   ),
                   const SizedBox(width: 2),
                   Expanded(
-                    child: Text(
-                      'Privacy & security',
-                      style: context.serif(22),
-                    ),
+                    child: Text('Privacy & security', style: context.serif(22)),
                   ),
                 ],
               ),
@@ -87,7 +84,10 @@ class PrivacyScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            SectionHeader(title: 'Account', padding: const EdgeInsets.fromLTRB(20, 24, 12, 4)),
+            SectionHeader(
+              title: 'Account',
+              padding: const EdgeInsets.fromLTRB(20, 24, 12, 4),
+            ),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: context.hPad),
               child: Container(
@@ -101,7 +101,12 @@ class PrivacyScreen extends ConsumerWidget {
                   children: [
                     _InfoRow(label: 'Signed in with', value: profile.provider),
                     const Divider(height: 24),
-                    _InfoRow(label: 'Email', value: profile.email.isEmpty ? 'Guest session' : profile.email),
+                    _InfoRow(
+                      label: 'Email',
+                      value: profile.email.isEmpty
+                          ? 'Guest session'
+                          : profile.email,
+                    ),
                     const Divider(height: 24),
                     _InfoRow(
                       label: 'Email verified',
@@ -113,7 +118,8 @@ class PrivacyScreen extends ConsumerWidget {
                       children: [
                         Expanded(
                           child: OutlinedButton.icon(
-                            onPressed: () => _verifyEmail(context, ref, profile.email),
+                            onPressed: () =>
+                                _verifyEmail(context, ref, profile.email),
                             icon: Icon(
                               settings.emailVerified
                                   ? Icons.check_circle_rounded
@@ -121,7 +127,9 @@ class PrivacyScreen extends ConsumerWidget {
                               size: 18,
                             ),
                             label: Text(
-                              settings.emailVerified ? 'Re-send code' : 'Verify email',
+                              settings.emailVerified
+                                  ? 'Re-send code'
+                                  : 'Verify email',
                             ),
                           ),
                         ),
@@ -156,11 +164,17 @@ class PrivacyScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            SectionHeader(title: 'Sign-in & device', padding: const EdgeInsets.fromLTRB(20, 26, 12, 4)),
+            SectionHeader(
+              title: 'Sign-in & device',
+              padding: const EdgeInsets.fromLTRB(20, 26, 12, 4),
+            ),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: context.hPad),
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: c.surface,
                   borderRadius: BorderRadius.circular(22),
@@ -234,7 +248,11 @@ class PrivacyScreen extends ConsumerWidget {
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       child: Row(
                         children: [
-                          Icon(Icons.laptop_mac_rounded, size: 20, color: c.inkSecondary),
+                          Icon(
+                            Icons.laptop_mac_rounded,
+                            size: 20,
+                            color: c.inkSecondary,
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -242,7 +260,10 @@ class PrivacyScreen extends ConsumerWidget {
                               children: [
                                 Text(
                                   'This iPhone',
-                                  style: context.ui(14.5, weight: FontWeight.w600),
+                                  style: context.ui(
+                                    14.5,
+                                    weight: FontWeight.w600,
+                                  ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
@@ -265,7 +286,10 @@ class PrivacyScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            SectionHeader(title: 'Your data', padding: const EdgeInsets.fromLTRB(20, 26, 12, 4)),
+            SectionHeader(
+              title: 'Your data',
+              padding: const EdgeInsets.fromLTRB(20, 26, 12, 4),
+            ),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: context.hPad),
               child: Container(
@@ -309,7 +333,11 @@ class PrivacyScreen extends ConsumerWidget {
                           'Under the UK GDPR and DPA, you can ask us to erase '
                           'your data at any time. Deleting is permanent and '
                           'cannot be undone.',
-                          style: context.ui(12.5, color: c.inkTertiary, height: 1.5),
+                          style: context.ui(
+                            12.5,
+                            color: c.inkTertiary,
+                            height: 1.5,
+                          ),
                         ),
                       ),
                     ),
@@ -317,7 +345,10 @@ class PrivacyScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            SectionHeader(title: 'Activity log', padding: const EdgeInsets.fromLTRB(20, 26, 12, 4)),
+            SectionHeader(
+              title: 'Activity log',
+              padding: const EdgeInsets.fromLTRB(20, 26, 12, 4),
+            ),
             Padding(
               padding: EdgeInsets.symmetric(horizontal: context.hPad),
               child: audit.isEmpty
@@ -343,9 +374,17 @@ class PrivacyScreen extends ConsumerWidget {
                       child: Column(
                         children: [
                           for (var i = 0; i < audit.length; i++) ...[
-                            if (i > 0) const Divider(height: 1, indent: 16, endIndent: 16),
+                            if (i > 0)
+                              const Divider(
+                                height: 1,
+                                indent: 16,
+                                endIndent: 16,
+                              ),
                             Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 10,
+                              ),
                               child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
@@ -365,16 +404,23 @@ class PrivacyScreen extends ConsumerWidget {
                                   const SizedBox(width: 12),
                                   Expanded(
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
                                         Text(
                                           audit[i].action,
-                                          style: context.ui(14, weight: FontWeight.w600),
+                                          style: context.ui(
+                                            14,
+                                            weight: FontWeight.w600,
+                                          ),
                                         ),
                                         const SizedBox(height: 2),
                                         Text(
                                           audit[i].detail,
-                                          style: context.ui(13, color: c.inkSecondary),
+                                          style: context.ui(
+                                            13,
+                                            color: c.inkSecondary,
+                                          ),
                                         ),
                                       ],
                                     ),
@@ -397,12 +443,18 @@ class PrivacyScreen extends ConsumerWidget {
     );
   }
 
-  Future<void> _verifyEmail(BuildContext context, WidgetRef ref, String email) async {
+  Future<void> _verifyEmail(
+    BuildContext context,
+    WidgetRef ref,
+    String email,
+  ) async {
     final c = context.c;
     Haptics.light();
     if (email.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Guest sessions have no email to verify.')),
+        const SnackBar(
+          content: Text('Guest sessions have no email to verify.'),
+        ),
       );
       return;
     }
@@ -417,7 +469,9 @@ class PrivacyScreen extends ConsumerWidget {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(26),
+          ),
           title: Text('Verify your email', style: dialogContext.serif(22)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -491,7 +545,9 @@ class PrivacyScreen extends ConsumerWidget {
       context: context,
       builder: (dialogContext) {
         return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(26),
+          ),
           title: Text('Change password', style: dialogContext.serif(22)),
           content: StatefulBuilder(
             builder: (context, setDialogState) {
@@ -547,9 +603,8 @@ class PrivacyScreen extends ConsumerWidget {
                 } on AuthException catch (e) {
                   saving = false;
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(e.message)),
-                    );
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(e.message)));
                   }
                 }
               },
@@ -571,9 +626,8 @@ class PrivacyScreen extends ConsumerWidget {
         .read(securityAuditProvider.notifier)
         .record('Session refreshed', 'Stale tokens rotated');
     if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Session refreshed.')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Session refreshed.')));
     }
   }
 
@@ -581,14 +635,16 @@ class PrivacyScreen extends ConsumerWidget {
     Haptics.light();
     final app = ref.read(appStateProvider).value;
     final profile = app?.profile ?? UserProfile.guest;
-    final settings = ref.read(securitySettingsProvider).value ??
-        const SecuritySettings();
+    final settings =
+        ref.read(securitySettingsProvider).value ?? const SecuritySettings();
     final audit = ref.read(securityAuditProvider);
     final buffer = StringBuffer()
       ..writeln('PocketChef data export')
       ..writeln('Generated ${DateTime.now().toIso8601String()}')
       ..writeln()
-      ..writeln('Profile: ${profile.name} (${profile.email.isEmpty ? 'guest' : profile.email})')
+      ..writeln(
+        'Profile: ${profile.name} (${profile.email.isEmpty ? 'guest' : profile.email})',
+      )
       ..writeln('Provider: ${profile.provider}')
       ..writeln('Family size: ${profile.familySize}')
       ..writeln('Email verified: ${settings.emailVerified}')
@@ -597,7 +653,9 @@ class PrivacyScreen extends ConsumerWidget {
       ..writeln()
       ..writeln('Security activity:');
     for (final entry in audit) {
-      buffer.writeln('- ${entry.at.toIso8601String()}: ${entry.action} — ${entry.detail}');
+      buffer.writeln(
+        '- ${entry.at.toIso8601String()}: ${entry.action} — ${entry.detail}',
+      );
     }
     final data = buffer.toString();
     ref
@@ -661,7 +719,9 @@ class PrivacyScreen extends ConsumerWidget {
       builder: (dialogContext) {
         final c = dialogContext.c;
         return AlertDialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(26),
+          ),
           title: Text('Delete your account?', style: dialogContext.serif(22)),
           content: Text(
             'Your profile, saved recipes, plan and scanning history will be '
@@ -691,11 +751,13 @@ class PrivacyScreen extends ConsumerWidget {
           const SnackBar(content: Text('Account and data deleted.')),
         );
       }
-    } catch (_) {
+    } catch (error) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Account deletion failed. Try again.')),
-        );
+        final message = error is AuthException
+            ? error.message
+            : 'Account deletion failed. Try again.';
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     }
   }

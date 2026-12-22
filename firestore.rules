@@ -96,13 +96,21 @@ service cloud.firestore {
                     'favourites', 'collections', 'planner', 'shopping',
                     'pantry', 'scanHistory', 'generatedRecipes',
                   ];
-      allow write: if signedIn() && userId == request.auth.uid
+      // Deletes have no request.resource, so they need their own rule.
+      // Without this, account deletion removes the profile but orphans every
+      // per-user meta document in Firestore.
+      allow create, update: if signedIn() && userId == request.auth.uid
                    && docId in [
                      'favourites', 'collections', 'planner', 'shopping',
                      'pantry', 'scanHistory', 'generatedRecipes',
                    ]
                    && request.resource.data is map
                    && request.resource.data.size() <= 8;
+      allow delete: if signedIn() && userId == request.auth.uid
+                   && docId in [
+                     'favourites', 'collections', 'planner', 'shopping',
+                     'pantry', 'scanHistory', 'generatedRecipes',
+                   ];
     }
 
     // Favorites: invite-only writes by the owner; ids are recipe ids.

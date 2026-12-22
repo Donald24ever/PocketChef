@@ -10,6 +10,8 @@ an API key. No Firebase Blaze plan required.
 - Verifies the caller's **Firebase ID token** against Google's public JWKS.
 - Rate-limits per user (KV: 20 requests / 60s).
 - Allows only approved models (`gemini-3.1-flash-lite`).
+- Rejects request bodies over 20 MB (a 12 MB photo grows to ~16 MB as base64
+  JSON), before they reach the upstream API.
 - Holds the Gemini key in a **Worker secret**.
 
 ## One-time setup
@@ -57,12 +59,11 @@ flutter build appbundle --release \
   --dart-define=GEMINI_PROXY_URL=https://<your-worker>.workers.dev
 ```
 
-No `GEMINI_API_KEY` dart-define. Verify nothing is baked in:
-
-```sh
-unzip -o -q build/app/outputs/flutter-apk/app-release.apk 'lib/*/libapp.so'
-grep -a AIza lib/*/libapp.so && echo LEAK || echo OK
-```
+No `GEMINI_API_KEY` dart-define is used. Do not grep release binaries for
+`AIza`: the Firebase API key also starts with that prefix, so the check would
+always fail (or give false assurance on iOS). The release workflow validates
+the build inputs instead: required defines present, HTTPS proxy URL, and no
+direct Gemini key define.
 
 ## Hardening (optional)
 

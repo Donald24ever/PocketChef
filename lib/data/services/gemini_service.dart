@@ -28,6 +28,9 @@ enum GeminiFailureKind {
   /// The request itself was invalid (400/404) — e.g. an unreadable image.
   badRequest,
 
+  /// The photo payload exceeded the backend proxy limit (413).
+  payloadTooLarge,
+
   /// The quota is exhausted for now (429).
   rateLimited,
 
@@ -57,11 +60,16 @@ class GeminiDetection {
     required this.name,
     required this.confidence,
     this.box,
+    this.imageIndex = 1,
   });
 
   final String name;
   final double confidence;
   final NormalizedBox? box;
+
+  /// 1-based position of the photo this ingredient came from. Single-photo
+  /// requests default to 1; batch requests ask the model to label each item.
+  final int imageIndex;
 }
 
 /// Thin client over the Gemini REST API.
@@ -119,6 +127,31 @@ xmax], with each value normalised between 0 and 1 relative to the whole image
 Reply with JSON only, matching exactly:
 {"ingredients":[{"name":"<lowercase ingredient name>","confidence":<0.0-1.0>,"box":[<ymin>,<xmin>,<ymax>,<xmax>]}]}''';
 
+  static String _batchDetectPrompt(int imageCount) =>
+      '''
+You are a careful kitchen assistant performing visual ingredient detection on
+$imageCount photos of a fridge, cupboard, shelf, shopping basket or kitchen
+counter. The photos appear in the same order as the images attached to this
+request; imageIndex is 1 for the first image, 2 for the second, and so on.
+
+Rules:
+- List every edible cooking ingredient you can actually see across all photos.
+- Only list ingredients visibly present in the image named by imageIndex.
+- Never guess or invent ingredients that are not there.
+- Never infer ingredients hidden inside closed containers, packets, cartons,
+  jars or drawers. Packaging, furniture, people and pets are not ingredients.
+- confidence is your certainty the ingredient is genuinely present, from 0.0
+  to 1.0. Be honest: if unsure, use a low value.
+- If no cooking ingredient is clearly visible in any image, return an empty
+  list.
+
+For each ingredient return its bounding box as "box": [ymin, xmin, ymax, xmax],
+normalised 0-1 relative to THAT image (0,0 is the top-left corner), and include
+its 1-based "imageIndex".
+
+Reply with JSON only, matching exactly:
+{"ingredients":[{"name":"<lowercase ingredient name>","confidence":<0.0-1.0>,"imageIndex":<1-$imageCount>,"box":[<ymin>,<xmin>,<ymax>,<xmax>]}]}''';
+
   bool get isConfigured => configured;
 
   /// Detects the ingredients visible in an image with a per-ingredient
@@ -138,6 +171,37 @@ Reply with JSON only, matching exactly:
       },
     ], json: true);
 
+    return parseDetections(text);
+  }
+
+  /// Detects ingredients across several photos in ONE request.
+  ///
+  /// A batch is a single Gemini call, so a 20-photo scan cannot consume 20
+  /// proxy quota slots or lose every accepted result when the last call is
+  /// rate-limited. The model labels each result with its 1-based [imageIndex]
+  /// so bounding boxes stay attached to the right photo.
+  Future<List<GeminiDetection>> detectIngredientsBatch({
+    required List<({List<int> bytes, String mimeType})> images,
+  }) async {
+    if (images.isEmpty) return const [];
+    if (images.length == 1) {
+      return detectIngredients(
+        imageBytes: images.first.bytes,
+        mimeType: images.first.mimeType,
+      );
+    }
+
+    final parts = <Map<String, Object>>[
+      {'text': _batchDetectPrompt(images.length)},
+      for (final image in images)
+        {
+          'inline_data': {
+            'mime_type': image.mimeType,
+            'data': base64Encode(image.bytes),
+          },
+        },
+    ];
+    final text = await _generate(parts, json: true);
     return parseDetections(text);
   }
 
@@ -173,6 +237,9 @@ Reply with JSON only, matching exactly:
             name: name,
             confidence: _readConfidence(item['confidence']),
             box: _parseBox(item['box'] ?? item['box_2d']),
+            imageIndex: _readImageIndex(
+              item['imageIndex'] ?? item['image_index'],
+            ),
           ),
         );
       }
@@ -186,6 +253,17 @@ Reply with JSON only, matching exactly:
   /// and aborting the entire detection pass.
   double _readConfidence(Object? raw) =>
       raw is num ? raw.toDouble().clamp(0.0, 1.0) : 0;
+
+  /// Model replies sometimes spell the batch photo position either way. Bad or
+  /// missing values fall back to the first photo instead of being fabricated.
+  int _readImageIndex(Object? raw) {
+    final value = switch (raw) {
+      final num number => number.round(),
+      final String text => int.tryParse(text.trim()),
+      _ => null,
+    };
+    return value != null && value >= 1 ? value : 1;
+  }
 
   /// Reads a `[ymin, xmin, ymax, xmax]` box, scaling it to 0–1 when the model
   /// replied with integer coordinates (Gemini's 0–1000 convention).
@@ -237,19 +315,35 @@ Reply with JSON only, matching exactly:
     }
 
     final useProxy = AppConfig.hasGeminiProxy;
-    final uri = useProxy
-        ? Uri.parse(
-            AppConfig.geminiProxyUrl,
-          ).replace(queryParameters: {'model': AppConfig.geminiModel})
-        : Uri.parse(
-            '$_host/v1beta/models/${AppConfig.geminiModel}:generateContent',
-          );
+    final proxyUri = useProxy ? Uri.tryParse(AppConfig.geminiProxyUrl) : null;
+    if (useProxy && (proxyUri == null || proxyUri.scheme != 'https')) {
+      throw const GeminiException(
+        GeminiFailureKind.notConfigured,
+        'The Gemini proxy URL must use HTTPS.',
+      );
+    }
+    final uri =
+        proxyUri?.replace(queryParameters: {'model': AppConfig.geminiModel}) ??
+        Uri.parse(
+          '$_host/v1beta/models/${AppConfig.geminiModel}:generateContent',
+        );
 
     final headers = <String, String>{'Content-Type': 'application/json'};
     if (useProxy) {
       // The proxy authenticates the caller with a Firebase ID token and holds
-      // the Gemini key server-side.
-      final token = await idToken?.call();
+      // the Gemini key server-side. Token acquisition can itself fail (e.g.
+      // Firebase auth errors); classify it as auth instead of letting it leak
+      // into the generic "something went wrong" path.
+      String? token;
+      try {
+        token = await idToken?.call();
+      } catch (error, stack) {
+        PipelineLog.failure('auth.token', error, stack: stack, reported: true);
+        throw const GeminiException(
+          GeminiFailureKind.auth,
+          'Could not get a Firebase session for ingredient detection.',
+        );
+      }
       if (token != null && token.isNotEmpty) {
         headers['Authorization'] = 'Bearer $token';
       }
@@ -270,7 +364,10 @@ Reply with JSON only, matching exactly:
               ],
               if (json)
                 'generationConfig': {
-                  'response_mime_type': 'application/json',
+                  // Gemini's REST schema is camelCase. The old snake_case key
+                  // was silently ignored, so "JSON only" was only a prompt
+                  // instruction instead of an enforced response format.
+                  'responseMimeType': 'application/json',
                   'temperature': 0,
                 },
             }),
@@ -278,24 +375,37 @@ Reply with JSON only, matching exactly:
           .timeout(timeout);
     } on TimeoutException {
       stopwatch.stop();
-      PipelineLog.failure('api.request', 'timeout',
-          fields: {'ms': stopwatch.elapsedMilliseconds});
+      PipelineLog.failure(
+        'api.request',
+        'timeout',
+        fields: {'ms': stopwatch.elapsedMilliseconds},
+      );
       throw const GeminiException(
         GeminiFailureKind.timeout,
         'Ingredient detection took too long. Please try again.',
       );
     } on SocketException catch (error, stack) {
       stopwatch.stop();
-      PipelineLog.failure('api.request', error, stack: stack,
-          fields: {'ms': stopwatch.elapsedMilliseconds}, reported: true);
+      PipelineLog.failure(
+        'api.request',
+        error,
+        stack: stack,
+        fields: {'ms': stopwatch.elapsedMilliseconds},
+        reported: true,
+      );
       throw const GeminiException(
         GeminiFailureKind.network,
         'Could not reach the ingredient detection service.',
       );
     } on http.ClientException catch (error, stack) {
       stopwatch.stop();
-      PipelineLog.failure('api.request', error, stack: stack,
-          fields: {'ms': stopwatch.elapsedMilliseconds}, reported: true);
+      PipelineLog.failure(
+        'api.request',
+        error,
+        stack: stack,
+        fields: {'ms': stopwatch.elapsedMilliseconds},
+        reported: true,
+      );
       throw const GeminiException(
         GeminiFailureKind.network,
         'Could not reach the ingredient detection service.',
@@ -323,10 +433,24 @@ Reply with JSON only, matching exactly:
 
     try {
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
-      return _extractText(decoded);
+      final text = _extractText(decoded);
+      if (text.isEmpty) {
+        throw const GeminiException(
+          GeminiFailureKind.invalidResponse,
+          'The ingredient detection reply was empty.',
+        );
+      }
+      return text;
+    } on GeminiException {
+      rethrow;
     } catch (error, stack) {
-PipelineLog.failure('api.parse', error, stack: stack,
-        fields: {'bytes': response.bodyBytes.length}, reported: true);
+      PipelineLog.failure(
+        'api.parse',
+        error,
+        stack: stack,
+        fields: {'bytes': response.bodyBytes.length},
+        reported: true,
+      );
       throw const GeminiException(
         GeminiFailureKind.invalidResponse,
         'The ingredient detection reply could not be read.',
@@ -337,6 +461,7 @@ PipelineLog.failure('api.parse', error, stack: stack,
   /// Maps an HTTP status to the failure kind the scanner can act on.
   GeminiFailureKind _kindForStatus(int status) => switch (status) {
     401 || 403 => GeminiFailureKind.auth,
+    413 => GeminiFailureKind.payloadTooLarge,
     429 => GeminiFailureKind.rateLimited,
     >= 500 && <= 599 => GeminiFailureKind.server,
     400 || 404 => GeminiFailureKind.badRequest,
@@ -347,14 +472,23 @@ PipelineLog.failure('api.parse', error, stack: stack,
     final candidates = json['candidates'];
     if (candidates is! List || candidates.isEmpty) return '';
 
-    final content = (candidates.first as Map<String, dynamic>)['content'];
+    // Candidates are alternative answers, not continuations. A long reply can
+    // be split across several parts of ONE candidate; joining candidates would
+    // concatenate unrelated JSON and corrupt the result.
+    final candidate = candidates.first;
+    if (candidate is! Map<String, dynamic>) return '';
+    final content = candidate['content'];
     if (content is! Map<String, dynamic>) return '';
-
     final parts = content['parts'];
-    if (parts is! List || parts.isEmpty) return '';
+    if (parts is! List) return '';
 
-    final text = (parts.first as Map<String, dynamic>)['text'];
-    return text is String ? text.trim() : '';
+    final pieces = <String>[];
+    for (final part in parts) {
+      if (part is! Map<String, dynamic>) continue;
+      final text = part['text'];
+      if (text is String && text.isNotEmpty) pieces.add(text);
+    }
+    return pieces.join().trim();
   }
 
   void dispose() => _client.close();

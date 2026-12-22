@@ -1,0 +1,31 @@
+require "base64"
+require "json"
+
+package_name("com.pocketchef.pocketchef_ai")
+
+# Prefer a raw service-account JSON blob (useful in CI), but allow a local JSON
+# key file as the simple developer workflow.
+service_account = ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_JSON"]
+
+if service_account && !service_account.empty?
+  raw = begin
+    JSON.parse(service_account)
+    service_account
+  rescue JSON::ParserError
+    decoded = Base64.decode64(service_account)
+    begin
+      JSON.parse(decoded)
+    rescue JSON::ParserError
+      raise "GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is neither JSON nor base64-encoded JSON"
+    end
+    decoded
+  end
+  json_key_data(raw)
+else
+  json_key_file(
+    ENV.fetch(
+      "GOOGLE_PLAY_JSON_KEY_FILE",
+      File.expand_path("play-store-key.json", __dir__)
+    )
+  )
+end

@@ -97,8 +97,11 @@ void main() {
       expect(result.first.recipe.id, 'egg-toast');
       expect(result.first.missingCount, 0);
       expect(result.first.matched, isNotEmpty);
-      expect(result.map((m) => m.recipe.id),
-          ['egg-toast', 'tomato-pasta', 'shrimp-rice']);
+      expect(result.map((m) => m.recipe.id), [
+        'egg-toast',
+        'tomato-pasta',
+        'shrimp-rice',
+      ]);
     });
 
     test('diets and allergies are filtered out', () {
@@ -168,10 +171,7 @@ void main() {
       final router = GoRouter(
         initialLocation: '/',
         routes: [
-          GoRoute(
-            path: '/',
-            builder: (_, _) => const DinnerIn20Screen(),
-          ),
+          GoRoute(path: '/', builder: (_, _) => const DinnerIn20Screen()),
           GoRoute(
             path: '/recipes',
             builder: (_, _) => const Scaffold(body: Text('RECIPES')),
@@ -204,8 +204,9 @@ void main() {
       expect(find.text('RECIPES'), findsOneWidget);
     });
 
-    testWidgets('renders time, difficulty and servings for each meal',
-        (tester) async {
+    testWidgets('renders time, difficulty and servings for each meal', (
+      tester,
+    ) async {
       final meal = QuickMeal(
         recipe: fake(
           id: 'omelette',
@@ -225,6 +226,37 @@ void main() {
       expect(find.text('Easy'), findsOneWidget);
       expect(find.text('FASTEST'), findsOneWidget);
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('the FASTEST badge never marks a slower meal', (tester) async {
+      final slowFirst = QuickMeal(
+        recipe: fake(
+          id: 'pantry-only',
+          title: 'Pantry Omelette',
+          minutes: 16,
+          ingredients: const ['Eggs', 'Butter'],
+        ),
+        matched: const ['Eggs', 'Butter'],
+        missing: const [],
+      );
+      final quickest = QuickMeal(
+        recipe: fake(
+          id: 'quickest',
+          title: 'Five Minute Toast',
+          minutes: 5,
+          ingredients: const ['Bread'],
+        ),
+        matched: const [],
+        missing: const ['Bread'],
+      );
+      await pumpRouted(tester, meals: [slowFirst, quickest]);
+
+      expect(find.text('FASTEST'), findsOneWidget);
+      // The badge sits on the 5-minute row, not on the 16-minute row above it.
+      expect(
+        tester.getCenter(find.text('FASTEST')).dy,
+        greaterThan(tester.getCenter(find.text('Pantry Omelette')).dy),
+      );
     });
   });
 }
